@@ -412,7 +412,8 @@ schedules summary and description generation."""
             (memory_dir.rstrip("/") + "/", os.path.realpath(memory_dir).rstrip("/") + "/")
         ))
         try:
-            doomed, outside_roots = store.list_indexed_file_paths_for_store_path(roots, target)
+            with store.reader(with_vector_index=False) as index:
+                doomed, outside_roots = index.list_indexed_paths_for_store_path(roots, target)
             for indexed in outside_roots:
                 rel = find_store_path(indexed, memory_dir)
                 if rel is not None and (rel == target or rel.startswith(target + "/")):

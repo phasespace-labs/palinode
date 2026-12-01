@@ -1078,64 +1078,6 @@ def delete_chunks_for_file_paths(file_paths: Iterable[str]) -> None:
         db.close()
 
 
-def list_indexed_file_paths_for_store_path(
-    roots: Iterable[str], target: str,
-) -> tuple[list[str], list[str]]:
-    """Return the indexed paths a store path covers, split by where they lie.
-
-    ``roots`` each end in ``/``. The first list holds ``target`` and every file
-    under it, in each root. The second holds every indexed path under none of
-    the roots, which the caller must resolve itself. Both are binary ranges on
-    the file path index, so a sibling that only sorts beside ``target`` is not
-    returned and the cost does not grow with the size of the index.
-    """
-    roots = tuple(roots)
-    db = _get_db_without_vec()
-    try:
-        under_roots: list[str] = []
-        for root in roots:
-            at = root + target
-            rows = db.execute(
-                "SELECT file_path FROM chunks WHERE file_path = ? "
-                "UNION SELECT file_path FROM chunks WHERE file_path >= ? AND file_path < ?",
-                (at, at + "/", at + "0"),  # "0" is the byte after "/"
-            ).fetchall()
-            under_roots.extend(row["file_path"] for row in rows)
-
-        spans: list[tuple[str, str]] = []
-        for low, high in sorted({(root, root[:-1] + "0") for root in roots}):
-            if spans and low < spans[-1][1]:
-                spans[-1] = (spans[-1][0], max(spans[-1][1], high))
-            else:
-                spans.append((low, high))
-        gaps: list[tuple[str | None, str | None]] = []
-        previous_high: str | None = None
-        for low, high in spans:
-            gaps.append((previous_high, low))
-            previous_high = high
-        gaps.append((previous_high, None))
-
-        outside_roots: list[str] = []
-        for low, high in gaps:
-            conditions = []
-            params: list[str] = []
-            if low is not None:
-                conditions.append("file_path >= ?")
-                params.append(low)
-            if high is not None:
-                conditions.append("file_path < ?")
-                params.append(high)
-            where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-            rows = db.execute(
-                f"SELECT DISTINCT file_path FROM chunks{where}",  # nosec B608 - fixed fragments, bound values
-                params,
-            ).fetchall()
-            outside_roots.extend(row["file_path"] for row in rows)
-    finally:
-        db.close()
-    return under_roots, outside_roots
-
-
 def gc_orphaned_chunks(valid_paths: Collection[str]) -> tuple[int, int]:
     """Delete indexed chunks whose source file is no longer on disk.
 
@@ -1470,6 +1412,59 @@ class ChunkReader:
         """Every distinct ``file_path`` the index holds."""
         return [row[0] for row in self._db.execute("SELECT DISTINCT file_path FROM chunks")]
 
+    def list_indexed_paths_for_store_path(
+        self, roots: Iterable[str], target: str,
+    ) -> tuple[list[str], list[str]]:
+        """The indexed paths a store path covers, split by where they lie.
+
+        ``roots`` each end in ``/``. The first list holds ``target`` and every file
+        under it, in each root. The second holds every indexed path under none of
+        the roots, which the caller must resolve itself. Both are binary ranges on
+        the file path index, so a sibling that only sorts beside ``target`` is not
+        returned and the cost does not grow with the size of the index.
+        """
+        roots = tuple(roots)
+        under_roots: list[str] = []
+        for root in roots:
+            at = root + target
+            rows = self._db.execute(
+                "SELECT file_path FROM chunks WHERE file_path = ? "
+                "UNION SELECT file_path FROM chunks WHERE file_path >= ? AND file_path < ?",
+                (at, at + "/", at + "0"),  # "0" is the byte after "/"
+            ).fetchall()
+            under_roots.extend(row["file_path"] for row in rows)
+
+        spans: list[tuple[str, str]] = []
+        for low, high in sorted({(root, root[:-1] + "0") for root in roots}):
+            if spans and low < spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(spans[-1][1], high))
+            else:
+                spans.append((low, high))
+        gaps: list[tuple[str | None, str | None]] = []
+        previous_high: str | None = None
+        for low, high in spans:
+            gaps.append((previous_high, low))
+            previous_high = high
+        gaps.append((previous_high, None))
+
+        outside_roots: list[str] = []
+        for low, high in gaps:
+            conditions = []
+            params: list[str] = []
+            if low is not None:
+                conditions.append("file_path >= ?")
+                params.append(low)
+            if high is not None:
+                conditions.append("file_path < ?")
+                params.append(high)
+            where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+            rows = self._db.execute(
+                f"SELECT DISTINCT file_path FROM chunks{where}",  # nosec B608 - fixed fragments, bound values
+                params,
+            ).fetchall()
+            outside_roots.extend(row["file_path"] for row in rows)
+        return under_roots, outside_roots
+
     def recall_for_file(self, file_path: str) -> tuple[int, str | None]:
         """Summed ``recall_count`` and the latest ``last_recalled`` over a file's chunks."""
         rows = self._db.execute(
@@ -1489,9 +1484,13 @@ class ChunkReader:
 
 
 @contextmanager
-def reader() -> Iterator[ChunkReader]:
-    """A :class:`ChunkReader` on one connection, closed on exit."""
-    db = get_db()
+def reader(*, with_vector_index: bool = True) -> Iterator[ChunkReader]:
+    """A :class:`ChunkReader` on one connection, closed on exit.
+
+    ``with_vector_index=False`` skips loading sqlite-vec, which a per-event
+    caller cannot afford; the reads of ``chunks_vec`` then fail.
+    """
+    db = get_db() if with_vector_index else _get_db_without_vec()
     try:
         yield ChunkReader(db)
     finally:
