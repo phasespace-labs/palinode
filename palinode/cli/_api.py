@@ -11,6 +11,7 @@ from palinode.core.defaults import (
     _SESSION_END_TIMEOUT_SENTINEL,
 )
 from palinode.core.operations import LIST as LIST_SPEC
+from palinode.core.operations import PROJECT_INIT as PROJECT_INIT_SPEC
 from palinode.core.operations import READ as READ_SPEC
 from palinode.core.operations import SAVE as SAVE_SPEC
 from palinode.core.operations import SEARCH as SEARCH_SPEC
@@ -198,6 +199,7 @@ class PalinodeAPI:
         sources: list[dict] | None = None,
         path: str | None = None,
         claims: list[dict] | None = None,
+        set_type: bool = False,
         epistemic: str | None = None,
         contradicts: list[str] | None = None,
         backed_by: list[str] | None = None,
@@ -222,6 +224,7 @@ class PalinodeAPI:
                 "source": source,
                 "slug": slug,
                 "path": path,
+                "set_type": set_type,
                 "core": core,
                 "confidence": confidence,
                 "priority": priority,
@@ -435,7 +438,7 @@ class PalinodeAPI:
         response.raise_for_status()
         return response.json()
 
-    def review(self, project: str | None = None) -> dict[str, Any]:
+    def review(self, project: str | None = None, core: bool = False) -> dict[str, Any]:
         """Run the advisory project-memory review via the API.
 
         Raises ``RequestError`` if the API is unreachable; the CLI catches
@@ -444,6 +447,8 @@ class PalinodeAPI:
         body: dict = {}
         if project:
             body["project"] = project
+        if core:
+            body["core"] = True
         response = self.client.post("/review", json=body, timeout=30.0)
         response.raise_for_status()
         return response.json()
@@ -727,6 +732,16 @@ fields, the session-end hook audit push)."""
             route = "/handoff/import/apply"
         # Same sweep budget as export: the plan walks the recipient's store.
         response = self.client.post(route, json=payload, timeout=120.0)
+        response.raise_for_status()
+        return response.json()
+
+    def project_init(self, slug: str) -> dict[str, Any]:
+        """Create a project's record and status layer; existing files are left alone."""
+        payload = build_payload(PROJECT_INIT_SPEC.params, {"slug": slug})
+        # The record goes through the save path, embedding included: save's budget.
+        response = self.client.post(
+            PROJECT_INIT_SPEC.endpoint, json=payload, timeout=SAVE_TIMEOUT_SECONDS
+        )
         response.raise_for_status()
         return response.json()
 

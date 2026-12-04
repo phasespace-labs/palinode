@@ -191,6 +191,9 @@ class SaveRequest(BaseModel):
     #: The file to write, relative to the memory dir, in place of
     #: ``<category>/<slug>.md``; refused together with ``slug``.
     path: str | None = None
+    #: With ``path``: write ``type`` into an existing file that has none (a
+    #: legacy file from before types). Without it such a path save is refused.
+    set_type: bool = False
     entities: list[str] | None = None
     metadata: Any | None = None
     core: bool | None = None

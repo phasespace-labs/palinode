@@ -598,11 +598,27 @@ A `core: true` memory is an index entry, not the document. Write the gist — th
 - `expires_at` — ISO-8601. Past it the record stays stored and searchable but no longer acts (not injected, not fired). Same clock as the ephemeral TTL sweep; set via `metadata.expires_at` / `metadata.ttl` on a memory, `expires_at` on a trigger.
 - `authority` — free text naming who or what licensed it: a user grant, a session id, a policy name. Stored and displayed, not enforced.
 
-Prefer a `core: true` with an `expires_at` and a review date over one that acts forever; `palinode lint` lists the ones that have none.
+Prefer a `core: true` with an `expires_at` and a review date over one that acts forever; `palinode lint` lists the ones that have none, and shows each core memory's `authority`.
 
-### Review core set monthly
+### Enforced at write time
 
-During consolidation, check: is everything marked `core: true` still actively relevant? Demote things that have gone quiet.
+The save path every surface shares (REST, MCP, CLI, plugin) checks a save that sets `core: true` before anything is written. A re-save or append that carries an existing `core: true` forward is checked the same way.
+
+- **Expiry.** No `expires_at` (or `ttl`) → one is stamped at now + `context.core_default_ttl_days` (180), and the response names it (`core_expires_at_stamped`).
+- **Size.** A body over `context.core_gist_max_chars` is refused, not truncated: *core = gist + pointer; move detail to the full file*. Save and lint measure the body the same way.
+- **Kinds that are never core.** Refused for a `ProjectSnapshot` (dated state), a `daily/` note, a session-end record, and a `source` containing the word `test`, `tests`, `pytest`, `probe` or `smoke`. Two snapshots are exceptions and may be core: a project record (`record_kind: project-record`), the living pointer to a project, and a project index (`record_kind: project-index`), the living list of active projects.
+- **Demotion is never refused.** A save that sets `core: false` passes every rule above.
+
+What *should* be core is not enforced; it is the rule an agent sees in the MCP server instructions: who the user is and how to work with them; an active project, as a gist plus a pointer; a standing rule that changes agent behaviour.
+
+### Review core set weekly
+
+Consolidation does not review the core set: it reads `daily/` and `insights/` within a lookback window, and core memories live everywhere. A separate weekly job does, deterministically and without a model: `python -m palinode.core.core_review` (see [docs/OPERATIONS.md](docs/OPERATIONS.md#core-review)). On demand it is `palinode review --core`, `palinode_review` with `core: true`, or `POST /review` with `{"core": true}`.
+
+- **Scope.** Every `core: true` memory in the store, wherever it lives (`archive/` excepted).
+- **Signals.** Age since `last_updated`; last access, when the index recorded one; no `expires_at`; an `expires_at` already past; a body over `context.core_gist_max_chars`; a kind admission refuses (the rules above, shared with the save path); retired while still flagged core; contradicted by a newer record.
+- **Output.** One proposal per memory, weighed in this order: `PROPOSE_SUPERSEDE` (retired, or a newer record contradicts it), `PROPOSE_DEMOTE` (a refused kind, an expired grant, or gone quiet: not updated and not read in 90 days), `PROPOSE_TRIM_TO_GIST`, `PROPOSE_SET_EXPIRY` (with the date `core_default_ttl_days` gives), else `KEEP`. Each carries its reason.
+- **Nothing is applied.** The weekly run writes the report to `logs/core-review-<date>.md`, which is not memory: it is never indexed, consolidated or core. The next session-start digest carries a one-line pointer to the newest report when it proposes anything. Acting on a proposal is an edit or a re-save of the memory, made by a person or an agent who read it.
 
 ---
 

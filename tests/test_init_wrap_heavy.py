@@ -3,6 +3,8 @@
 Coverage:
 - WRAP_HEAVY_COMMAND_BODY encodes the four-step sequence (merge → push →
   triage → session_end) with halt-on-failure semantics
+- the merge step skips a PR that the running-work inventory shows as held,
+  records it in `blockers`, and the closing lines report it
 - `palinode init` default (light) scaffolds the light wrap.md unchanged, and
   does NOT add a wrap-policy line to CLAUDE.md
 - `palinode init --wrap-policy heavy` scaffolds the heavy wrap.md AND records
@@ -43,7 +45,8 @@ def test_heavy_body_has_four_step_sequence():
     i_merge = body.index("Step 1 — Merge")
     i_push = body.index("Step 2 — Push")
     i_triage = body.index("Step 3 — Triage")
-    i_end = body.index("Step 4")
+    # The step heading, not the inventory's "Step 4's `blockers`" pointer.
+    i_end = body.index("**Step 4 — Archive")
     assert i_merge < i_push < i_triage < i_end
     # session_end is the final action
     assert "palinode_session_end" in body
@@ -82,8 +85,95 @@ def test_light_and_heavy_bodies_differ():
 def test_heavy_body_has_no_step0_preflight():
     """the light /wrap work: the Step 0 git courtesy pre-flight is light-only. Heavy already
     lands the session's work (merge → push) with halt semantics, so a courtesy
-    "offer to land it" step would be redundant — heavy stays four steps."""
-    assert "Step 0" not in WRAP_HEAVY_COMMAND_BODY
+    "offer to land it" step would be redundant — heavy keeps four landing steps.
+    Its Step 0 is the running-work inventory, which only reports."""
+    body = WRAP_HEAVY_COMMAND_BODY
+    assert "Pre-flight: offer to land" not in body
+    assert "explicit yes" not in body
+    assert "**Step 0 — Inventory of running work" in body
+    assert "Step 0a" not in body
+    assert body.index("**Step 0 — Inventory") < body.index("Step 1 — Merge")
+    assert "Step 0 only reports." in body
+
+
+def test_heavy_closing_line_drops_clear_promise():
+    """The heavy closing line no longer says it is safe to /clear."""
+    body = WRAP_HEAVY_COMMAND_BODY
+    assert "`✓ heavy wrap complete.`" in body
+    assert "safe to /clear now" not in body
+    assert "NOT pushed" in body
+
+
+def _merge_step(body: str) -> str:
+    """The heavy body's Step 1, heading to the next step's heading."""
+    return body[body.index("**Step 1 — Merge.**"):body.index("**Step 2 — Push.**")]
+
+
+def test_heavy_merge_step_skips_prs_held_by_running_work():
+    """Step 0 only reports, so Step 1 has to read it: a PR whose head branch
+    or worktree an inventory entry was recorded on is not merged, since that
+    work can still push to a branch a squash-merge has already closed. An
+    inventory that may be incomplete holds every PR."""
+    merge = _merge_step(WRAP_HEAVY_COMMAND_BODY)
+    assert "**Check each PR against Step 0 before merging it.**" in merge
+    # Held by an entry: the head branch, or the worktree it is checked out in.
+    assert (
+        "A PR is held when\n  Step 0 recorded its head branch, or the worktree"
+        " that branch is checked\n  out in, for any entry"
+    ) in merge
+    # An inventory that may be incomplete: no merge at all.
+    assert "While the\n  inventory may be incomplete, every PR is held." in merge
+    assert "Never merge a held PR." in merge
+    # The check comes before the merge instruction it guards.
+    assert merge.index("Check each PR against Step 0") < merge.index("squash-merge it")
+
+
+def test_heavy_merge_skip_is_recorded_and_is_not_a_halt():
+    """A skipped PR lands in the archive step's `blockers` with a recovery
+    handle, and the skip only replaces the merge: the multiple-PR stop and
+    the merge-blocker halt are untouched."""
+    body = WRAP_HEAVY_COMMAND_BODY
+    merge = _merge_step(body)
+    assert "Put each skipped PR in Step 4's `blockers`:" in merge
+    assert "`NOT MERGED: PR #N (<branch>) — held by <entry>; recover by <handle>`" in merge
+    assert (
+        "`NOT MERGED: PR #N (<branch>) — inventory may be incomplete (<reason>);\n"
+        "    merge once nothing holds it`"
+    ) in merge
+    assert (
+        "Skipping one is **not** a halt and replaces only the merge: the stops and\n"
+        "  halts below still apply."
+    ) in merge
+    assert merge.index("halts below still apply") < merge.index("**list them and stop**")
+    assert merge.index("halts below still apply") < merge.index("**halt.**")
+    # The archive step collects them alongside the inventory's entries.
+    archive = body[body.index("**Step 4 — Archive"):body.index("**Closing lines.**")]
+    assert "`blockers` (including Step 0's entries and Step 1's skipped PRs)" in archive
+
+
+def test_heavy_closing_lines_report_unmerged_prs():
+    """The closing lines name each PR the merge step skipped, and why, after
+    the running-work lines and before the "Nothing is running locally" rule."""
+    body = WRAP_HEAVY_COMMAND_BODY
+    closing = body[body.index("**Closing lines.**"):]
+    line = (
+        "5. For each PR Step 1 skipped, on its own line: `PR #N not merged\n"
+        "   (<held by <entry> | inventory may be incomplete>) — listed in the note's\n"
+        "   blockers.`"
+    )
+    assert line in closing
+    assert closing.index("4. If Step 0's inventory may be incomplete") < closing.index(line)
+    assert closing.index(line) < closing.index("Only when lines 2 and 4 are both absent")
+
+
+def test_light_body_has_no_merge_skip_rule():
+    """The light body merges nothing, so it carries neither the skip rule nor
+    a closing line about unmerged PRs."""
+    body = WRAP_COMMAND_BODY
+    assert "NOT MERGED" not in body
+    assert "not merged" not in body
+    assert "held PR" not in body
+    assert "\n5. " not in body[body.index("**Closing lines.**"):]
 
 
 def test_heavy_merge_step_handles_non_github_remote():
@@ -140,6 +230,8 @@ def test_heavy_scaffolds_heavy_wrap(tmp_path: Path):
     wrap = (tmp_path / ".claude" / "commands" / "wrap.md").read_text()
     assert "Step 1 — Merge" in wrap
     assert "palinode_session_end" in wrap
+    # The merge step's skip rule reaches the installed file.
+    assert "Never merge a held PR." in wrap
 
 
 def test_heavy_records_policy_in_claude_md(tmp_path: Path):

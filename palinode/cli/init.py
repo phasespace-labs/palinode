@@ -34,8 +34,10 @@ or skip, never overwrite without --force.
 """
 import json
 import re
+import shutil
 import stat
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -46,7 +48,8 @@ from palinode.hooks.agy import ANTIGRAVITY
 from palinode.hooks.claude import CLAUDE
 from palinode.hooks.codex import CODEX, TRUST_NOTE as CODEX_TRUST_NOTE
 from palinode.hooks.cursor import CURSOR
-from palinode.hooks.installed import repair_registrations
+from palinode.hooks.installed import backup_path, repair_registrations
+from palinode.hooks.spec import ConfigFile
 
 
 # ADR-012 Layer 1 (instruction file): ONE harness-neutral memory block,
@@ -192,9 +195,88 @@ failure. See the installed `/wrap` command/skill for the exact contract.
 """
 
 
+# Shared by the light and heavy `/wrap` bodies so the two cannot drift. The
+# inventory only reports: quitting ends background shells and subagents, and
+# what `/clear` does to them is undocumented, so the honest move is to record
+# each with a recovery handle and promise nothing about clearing.
+def _running_work_inventory(step: str, archive_step: str) -> str:
+    return f"""\
+**{step} — Inventory of running work. Report only: never wait for, stop or
+message any of it.**
+Quitting Claude Code kills background shells and ends background subagents;
+`--resume` restores neither, though a subagent's transcript survives and it can
+be continued by message. What `/clear` does to running work is not documented,
+so this step promises nothing about it.
+1. List what runs **locally**: each subagent or teammate that is running, or
+   idle with work it has not reported, and each background shell this session
+   launched whose completion notice has not arrived. `ps` is a second source:
+   a process you can't tie to a launch of yours is not yours to list, but it
+   makes the inventory incomplete.
+2. For each, from your own record of the launch: what it is doing; its
+   worktree and branch, and whether the branch is pushed; its output file; the
+   brief it was started from; and how to recover it. A subagent: its agent ID
+   and this session's ID (`claude --resume <session>`, then message the agent
+   ID, which starts a new run). A background shell: its full command (it can
+   only be rerun). A teammate: its name and brief.
+3. List work on **another machine** (CI, a remote build) separately, with
+   whether it survives a quit: as observed, or unknown.
+4. Name work a **restart already stopped**, from its `stopped` notices, and
+   any teammate you launched that no longer appears in the agent list.
+5. Decide whether the inventory is **complete**. It is incomplete when the
+   session has compacted or restarted, when a launch is no longer visible in
+   your context, when `ps` shows a process the list lacks, or when a launched
+   teammate is missing. An empty list is not proof that nothing is running.
+   While the inventory may be incomplete, clean nothing up: remove no
+   worktree or branch.
+6. Put each item in {archive_step}'s `blockers`:
+   - `RUNNING LOCALLY (ends on quit): <what> — recover by <handle>`
+   - `RUNNING ELSEWHERE (<where>): <what> — survives: <observed|unknown>`
+   - `INTERRUPTED (by restart): <what> — recover by <handle>`
+"""
+
+
+# The archive step's evidence rule, shared for the same reason: a subagent's
+# closing message is a claim, and the note outlives the chance to check it.
+_CHECKABLE_STATE_RULE = """\
+Write all three fields from what you can check — git, PR and CI state, command
+output, files — and from the conversation itself. An agent's closing message is
+a claim: corroborate its "done" against an artifact (the PR's merge state,
+command output, a file), and label anything you could not check.
+"""
+
+
+# How the agent reads the push outcome: MCP returns text, REST/CLI return JSON.
+_PUSHED_SIGNAL = """\
+**Closing lines.** Read whether the note was pushed: the REST and CLI JSON
+carry a `pushed` field; over MCP the result's first line ends in ` + pushed`
+or ` (push pending — …)`.
+"""
+
+
+def _running_work_closing(step: str, merge_step: str = "") -> str:
+    # Only the heavy body merges, so only it passes `merge_step`.
+    not_merged = f"""\
+5. For each PR {merge_step} skipped, on its own line: `PR #N not merged
+   (<held by <entry> | inventory may be incomplete>) — listed in the note's
+   blockers.`
+""" if merge_step else ""
+    return f"""\
+2. If {step} found local work: `N tasks run locally and end on quit — listed
+   in the note's blockers.` Count local work only.
+3. If {step} found work on other machines, on its own line: `N tasks run
+   elsewhere (<where>) and are not ended by a quit — listed in the note's
+   blockers.` Never fold it into line 2's count.
+4. If {step}'s inventory may be incomplete: `Inventory may be incomplete
+   (<reason>); nothing was cleaned up.`
+{not_merged}
+Only when lines 2 and 4 are both absent may you add `Nothing is running
+locally.` Never claim it is safe to `/clear` while work runs.
+"""
+
+
 WRAP_COMMAND_BODY = """\
 ---
-description: Wrap up this session — offer to land any open git work, sync prior memory work, then a structured session_end that commits AND pushes the note, before /clear.
+description: Wrap up this session — offer to land any open git work, record work still running, sync prior memory work, then a structured session_end that commits AND pushes the note, before /clear or quitting.
 ---
 
 **Step 0 — Pre-flight: offer to land the working repo's git work.**
@@ -206,16 +288,17 @@ explicit yes in this session.
 - Run `git status --short`. If on a feature branch, also check whether it is
   ahead of `main` — e.g. `git log --oneline main..HEAD`.
 - **Clean tree and not ahead of `main`?** Say nothing and go straight to
-  Step 1 — there is nothing to land.
+  Step 0a — there is nothing to land.
 - **Dirty tree or unmerged branch?** State it in **one line** (e.g. `3
   uncommitted files; branch feat/x is 2 commits ahead of main`) and **offer**
   to close it out first: commit the changes and/or ff-only merge the branch
   back to `main`. Push only if the user explicitly asks, and honor the repo's
   push policy (some repos forbid direct pushes — don't assume one is wanted).
 - If the user declines, or says something like "just wrap" / "leave it",
-  proceed to Step 1 and archive anyway — a dirty tree is theirs to keep. The
+  proceed to Step 0a and archive anyway — a dirty tree is theirs to keep. The
   offer is a courtesy, never a gate.
 
+""" + _running_work_inventory("Step 0a", "Step 2") + """
 **Step 1 — Push prior work (before archiving).**
 Call `palinode_push` to sync any commits already on the branch to the remote
 before the session is archived — a session end is a natural sync point; don't
@@ -231,7 +314,7 @@ Call `palinode_session_end` with `push: true` and:
 - `decisions` — array of key decisions made, each with its rationale (the
   *why*, not just the *what*)
 - `blockers` — array of open questions, unfinished work, or next steps the
-  next session needs to pick up
+  next session needs to pick up, including Step 0a's entries
 - `project` — the project slug from `.claude/CLAUDE.md` (or the directory
   name if no slug is set)
 
@@ -241,6 +324,7 @@ date; and when something was chosen from a set of options, name **every option
 considered**, not just the one that won. A note that says "picked the second
 approach" is unreadable once the list is gone.
 
+""" + _CHECKABLE_STATE_RULE + """
 This writes and commits the daily note, the project status line, and an
 individual indexed memory file, then — because of `push: true` — pushes the
 memory repo so the note actually reaches the remote. Without `push: true`
@@ -249,18 +333,18 @@ how the final session before a gap used to end up stranded. Do not save as a
 ProjectSnapshot first — this command is exclusively for structured wrap-ups.
 The push is repo-wide, so it also ships anything Step 1 didn't.
 
-Read the result's `pushed` field. If `pushed` is true, print exactly:
-`✓ session saved + pushed — safe to /clear now.` If `pushed` is false (no remote,
-or the push failed), print: `✓ session saved — note committed locally but NOT
-pushed; run palinode_push when the remote is reachable.` In both cases follow
-with the daily-note path from the result.
-
+""" + _PUSHED_SIGNAL + """\
+1. If it was pushed, print `✓ session saved + pushed.` If not (no remote, or
+   the push failed), print `✓ session saved — note committed locally but NOT
+   pushed; run palinode_push when the remote is reachable.` Follow either with
+   the daily-note path from the result.
+""" + _running_work_closing("Step 0a") + """
 **This command is deterministic.** The archive path is `palinode_push` →
 `palinode_session_end` (`push: true`); the note-ship is a property of the
 session_end call, not a forgettable third step. Step 0's git offer never blocks
 that path and never acts without your explicit yes — decline it and the wrap
-proceeds unchanged. For a quick mid-session checkpoint, call the `palinode_save`
-tool directly with `type="ProjectSnapshot"`.
+proceeds unchanged. Step 0a only reports. For a quick mid-session checkpoint,
+call the `palinode_save` tool directly with `type="ProjectSnapshot"`.
 """
 
 
@@ -270,15 +354,16 @@ tool directly with `type="ProjectSnapshot"`.
 # repo-mutating actions (merge, push) that must never be a surprise.
 WRAP_HEAVY_COMMAND_BODY = """\
 ---
-description: "Heavy wrap (wrap-policy: heavy) — merge, push, triage dangling items, then structured session_end. Halts on any failure."
+description: "Heavy wrap (wrap-policy: heavy) — record running work, merge, push, triage dangling items, then structured session_end. Halts on any failure."
 ---
 
 **This repo runs the heavy `/wrap` (`wrap-policy: heavy`).** Unlike the light
 variant, `/wrap` here lands the session's work before archiving: it merges,
-pushes, triages dangling items, and only then records the session. Run the
-four steps **in order**. Any failure **halts the sequence** — print why and
-stop; do not silently skip ahead.
+pushes, triages dangling items, and only then records the session. Take the
+Step 0 inventory, then run the four steps **in order**. Any failure **halts
+the sequence** — print why and stop; do not silently skip ahead.
 
+""" + _running_work_inventory("Step 0", "Step 4") + """
 **Step 1 — Merge.**
 First check whether this is a GitHub repo. If `gh pr list` errors with
 *"none of the git remotes … point to a known GitHub host"* (a Gitea / GitLab /
@@ -286,6 +371,16 @@ self-hosted remote), there are no GitHub PRs to merge — **skip this step and
 proceed to Step 2.** That is a graceful skip, **not** a halt. (Merging/filing
 on a non-GitHub host uses that host's own CLI/API — e.g. `tea` for Gitea — not
 `gh`.) Only when `gh` *can* enumerate PRs:
+- **Check each PR against Step 0 before merging it.** A PR is held when
+  Step 0 recorded its head branch, or the worktree that branch is checked
+  out in, for any entry: that work can still push, now or once recovered,
+  and a commit pushed after a squash-merge is lost or stranded. While the
+  inventory may be incomplete, every PR is held. Never merge a held PR.
+  Skipping one is **not** a halt and replaces only the merge: the stops and
+  halts below still apply. Put each skipped PR in Step 4's `blockers`:
+  - `NOT MERGED: PR #N (<branch>) — held by <entry>; recover by <handle>`
+  - `NOT MERGED: PR #N (<branch>) — inventory may be incomplete (<reason>);
+    merge once nothing holds it`
 - If exactly one PR is open and its CI is green and review is satisfied:
   squash-merge it with a sensible message (subject line summarising the
   change, body referencing the issue). For `main`-eligible solo-dev repos a
@@ -327,37 +422,53 @@ the workspace `CLAUDE.md`.
 
 **Step 4 — Archive the session (LAST).**
 Call `palinode_session_end` with `push: true` and `summary`, `decisions`,
-`blockers`, and `project` (the slug from `.claude/CLAUDE.md`). Write absolute
-dates rather than relative ones, and when a decision chose between options,
-name every option considered — neither is recoverable later. Fired last so the
-record captures the post-merge SHAs, the freshly-filed issue numbers, and the
+`blockers` (including Step 0's entries and Step 1's skipped PRs), and
+`project` (the slug from `.claude/CLAUDE.md`). Write absolute dates rather
+than relative ones, and when a decision chose between options, name every
+option considered — neither is recoverable later. Fired last so the record
+captures the post-merge SHAs, the freshly-filed issue numbers, and the
 papercut/INBOX updates — reference *what the wrap did* (merged #X, pushed Y,
-filed #Z, appended N items), not just the work. `push: true` ships the note in
-the same call — the note is committed *after* Step 2's push, so without it the
-session record would sit unpushed despite a "heavy" wrap.
+filed #Z, appended N items), not just the work. `push: true` ships the note
+in the same call — the note is committed *after* Step 2's push, so without it
+the session record would sit unpushed despite a "heavy" wrap.
 - If Palinode is unreachable: **continue** — print a warning and emit a stub
   markdown block the operator can save manually later. Ending without a
   Palinode record is acceptable; silently skipping with no warning is not.
 
-After all steps, print: `✓ heavy wrap complete — safe to /clear now.` and the
-daily-note path (or the stub path if Palinode was down).
-
+""" + _CHECKABLE_STATE_RULE + """
+""" + _PUSHED_SIGNAL + """\
+1. Print `✓ heavy wrap complete.` and the daily-note path (or the stub path if
+   Palinode was down). If the note was saved but not pushed, add `note
+   committed locally but NOT pushed; run palinode_push when the remote is
+   reachable.`
+""" + _running_work_closing("Step 0", merge_step="Step 1") + """
 **This command is deterministic in sequence** (merge → push → triage →
-session_end) **but halts loudly on any failure.** For a repo that should not
-auto-merge, use the light `/wrap` instead (scaffold with the default
-`--wrap-policy light`).
+session_end) **but halts loudly on any failure.** Step 0 only reports. For a
+repo that should not auto-merge, use the light `/wrap` instead (scaffold with
+the default `--wrap-policy light`).
 """
 
 
 # Allow-rules so agents can reclaim their own stale worktrees without hitting
 # the auto-mode permission classifier. `git worktree remove/unlock/prune` only
 # ever touch the working directory — branches + commits are preserved — so they
-# are safe to pre-approve in scaffolded projects.
+# are safe to pre-approve in scaffolded projects. Project settings only: an
+# allow rule in the user settings file applies to every project, so init never
+# adds these there and says so (`user_scope_allow_note`).
 WORKTREE_ALLOW_RULES = [
     "Bash(git worktree remove:*)",
     "Bash(git worktree prune:*)",
     "Bash(git worktree unlock:*)",
 ]
+
+
+def user_scope_allow_note(settings: Path) -> str:
+    """The line init prints when it registers hooks in the user settings file."""
+    return (
+        f"  permission rules: not added to your user settings ({settings}): "
+        f"{', '.join(WORKTREE_ALLOW_RULES)}. Allow rules belong to project settings only; "
+        "in user settings they would apply to every project."
+    )
 
 
 MCP_JSON_BLOCK = {
@@ -550,20 +661,39 @@ def _write_hook_script(path: Path, force: bool, content: str) -> str:
     )
 
 
-def settings_block(project_dir: Path) -> dict:
-    """The ``.claude/settings.json`` ``palinode init --hook`` creates."""
-    return {
-        "permissions": {"allow": list(WORKTREE_ALLOW_RULES)},
-        **CLAUDE.registration_block(project_dir),
-    }
+def settings_block(project_dir: Path, form: int = 0, allow_rules: bool = True) -> dict:
+    """The settings file ``palinode init --hook`` creates.
+
+    ``allow_rules`` is off for the user settings file, which gets the hook
+    registrations alone.
+    """
+    registrations = CLAUDE.registration_block(project_dir, form)
+    if not allow_rules:
+        return registrations
+    return {"permissions": {"allow": list(WORKTREE_ALLOW_RULES)}, **registrations}
 
 
-def _merge_settings(path: Path, force: bool) -> str:
-    """Register palinode's Claude Code hooks in a settings file, keeping every other entry."""
+def _merge_settings(
+    path: Path, force: bool, project_dir: Path | None = None, form: int = 0, allow_rules: bool = True,
+    config: ConfigFile | None = None,
+) -> str:
+    """Register palinode's Claude Code hooks in a settings file, keeping every other entry.
+
+    ``form`` is the command form added registrations use: the project form,
+    or the user form when the file is the user settings file (init run from
+    the home directory). ``project_dir`` defaults to the project that holds
+    ``path`` as its ``.claude/settings.json``. ``allow_rules`` is off for the
+    user settings file: its ``permissions`` are neither added to nor trimmed.
+    ``config`` is the spec's entry for ``path`` (``CLAUDE.init_config``): in
+    the user settings file, the project form an earlier init wrote there is
+    rewritten to the user form, and the file is copied aside first.
+    """
     _ensure_parent(path)
-    project_dir = path.parent.parent
+    if project_dir is None:
+        project_dir = path.parent.parent
     if not path.exists():
-        path.write_text(json.dumps(settings_block(project_dir), indent=2) + "\n", encoding="utf-8")
+        block = settings_block(project_dir, form, allow_rules)
+        path.write_text(json.dumps(block, indent=2) + "\n", encoding="utf-8")
         return "created"
     try:
         existing = json.loads(path.read_text(encoding="utf-8"))
@@ -573,18 +703,27 @@ def _merge_settings(path: Path, force: bool) -> str:
         existing = {}
     # Merge the worktree allow-rules idempotently, independent of the hook so a
     # re-run without the hook still tops them up.
-    allow = existing.setdefault("permissions", {}).setdefault("allow", [])
-    for rule in WORKTREE_ALLOW_RULES:
-        if rule not in allow:
-            allow.append(rule)
+    if allow_rules:
+        allow = existing.setdefault("permissions", {}).setdefault("allow", [])
+        for rule in WORKTREE_ALLOW_RULES:
+            if rule not in allow:
+                allow.append(rule)
 
-    merged_any = CLAUDE.add_missing(existing, Path.home(), project_dir)
-    # Earlier installs registered PostCompact async (Claude Code cancels it) and
-    # left ${CLAUDE_PROJECT_DIR} unquoted (split at a space); a re-run repairs both.
-    if repair_registrations(CLAUDE, existing, project_dir):
-        merged_any = True
+    merged_any = CLAUDE.add_missing(existing, Path.home(), project_dir, form)
+    # Earlier installs registered PostCompact async (Claude Code cancels it),
+    # left ${CLAUDE_PROJECT_DIR} unquoted (split at a space), and from the home
+    # directory wrote the project form into the user settings; a re-run repairs them.
+    repaired = repair_registrations(CLAUDE, existing, project_dir, config=config)
+    backup = None
+    if repaired and config is not None and config.scope == "user":
+        # The user settings file is not init's own: keep a copy before
+        # rewriting entries in it, as `palinode hooks update` does.
+        backup = backup_path(path, datetime.now())
+        shutil.copy2(path, backup)
     path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-    return "merged" if merged_any else "skipped (palinode hooks already registered)"
+    if backup is not None:
+        return f"merged ({'; '.join(repaired)}; backup {backup})"
+    return "merged" if merged_any or repaired else "skipped (palinode hooks already registered)"
 
 
 def _write_slash_command(path: Path, body: str, force: bool) -> str:
@@ -1137,7 +1276,13 @@ def build_plan(target: Path, opts: InitOptions) -> list[PlannedWrite]:
     claude_md = target / ".claude" / "CLAUDE.md"
     agents_md = target / "AGENTS.md"
     cursor_rules = target / ".cursor" / "rules" / "palinode.md"
-    settings = target / ".claude" / "settings.json"
+    # Run from the home directory, the project's .claude/settings.json is the
+    # user settings file: init writes the file Claude Code reads as user
+    # settings ($CLAUDE_CONFIG_DIR/settings.json when set) in the user form,
+    # which runs in every project. The scripts stay in ~/.claude/hooks.
+    settings_config = CLAUDE.init_config(Path.home(), target)
+    settings = settings_config.path(Path.home(), target)
+    settings_form = settings_config.render_form or 0
     hook_script = target / ".claude" / "hooks" / "palinode-session-end.sh"
     start_hook_script = target / ".claude" / "hooks" / "palinode-session-start.sh"
     recall_hook_script = target / ".claude" / "hooks" / "palinode-user-prompt-submit.sh"
@@ -1185,8 +1330,13 @@ def build_plan(target: Path, opts: InitOptions) -> list[PlannedWrite]:
             lambda: _write_hook_script(compact_hook_script, opts.force, _hook_script("palinode-post-compact.sh")),
         ))
         plan.append(PlannedWrite(
-            "settings.json", settings, "hook registration",
-            lambda: _merge_settings(settings, opts.force),
+            "settings.json", settings,
+            "hook registration" if settings_config.scope != "user"
+            else "hook registration — user settings, ~/.claude/hooks/ commands",
+            lambda: _merge_settings(
+                settings, opts.force, target, settings_form,
+                allow_rules=settings_config.scope != "user", config=settings_config,
+            ),
         ))
     if opts.codex_hook:
         # The same scripts Claude Code runs, copied under .codex/ so a Codex-only
@@ -1308,6 +1458,39 @@ def both_instruction_files(target: Path, opts: InitOptions) -> bool:
     )
     agents_side = opts.agents or (target / "AGENTS.md").exists()
     return claude_side and agents_side
+
+
+#: Why init installs no hooks for these harnesses from the home directory.
+#: There, the project's config file is the harness's user file, or registers
+#: hooks only for sessions started in $HOME, and no form palinode writes runs
+#: in every project the way Claude Code's ``~/.claude/hooks/`` form does.
+HOME_HOOK_REFUSALS = (
+    ("--codex-hook", (
+        "Codex has no user-level form of palinode's hook command: each command names the "
+        "scripts under the session's own checkout, so in ~/.codex/hooks.json they would "
+        "fail in every other project"
+    )),
+    ("--cursor-hooks", (
+        "~/.cursor/hooks.json is Cursor's user file, which runs relative commands from "
+        "~/.cursor/, not from the project, so palinode's commands would not find their scripts"
+    )),
+    ("--agy-hooks", (
+        "Antigravity's palinode commands name the workspace's own .agents/hooks/ by absolute "
+        "path, so from the home directory they would run only in a workspace opened at $HOME"
+    )),
+)
+
+
+def home_hook_refusal(flags: list[str], target: Path) -> str:
+    """The message refusing these harness hook flags for an init run from the home directory."""
+    reasons = [f"{flag}: {reason}." for flag, reason in HOME_HOOK_REFUSALS if flag in flags]
+    return (
+        f"Not installing {', '.join(flags)} from your home directory ({target}). "
+        + " ".join(reasons)
+        + " Run `palinode init` with the flag in each project instead. For hooks that run in "
+        "every project, see the user-level install in docs/DEPLOYMENT-GUIDE.md "
+        "(Claude Code; `palinode init --hook` from your home directory writes it)."
+    )
 
 
 def _display_path(path: Path, target: Path) -> str:
@@ -1580,6 +1763,11 @@ def init(
       _index.md                — starter MOC linking all category dirs
       _README.md               — vault orientation for first-time openers
 
+    Run from your home directory, --hook writes your user settings
+    ($CLAUDE_CONFIG_DIR/settings.json when set, else ~/.claude/settings.json)
+    with ~/.claude/hooks/ commands, which run in every project. --codex-hook,
+    --cursor-hooks and --agy-hooks refuse there: none has a form that does.
+
     Re-run with --force to overwrite files or replace instruction-file Palinode
     blocks in place. --dry-run shows the plan without writing.
     --force-obsidian overwrites the Obsidian scaffold only (preserving workspace.json).
@@ -1621,10 +1809,28 @@ def init(
     # chosen mode on re-run; --force remains required to replace their scripts.
     if hook is None:
         hook = (target / ".claude" / "hooks" / "palinode-session-end.sh").is_file()
+    # Run from the home directory, init's .claude/settings.json is the user
+    # settings file: the same test `palinode hooks update` and doctor apply.
+    settings_config = CLAUDE.init_config(Path.home(), target)
+    from_home = settings_config.scope == "user"
+    codex_hook_detected = False
     if codex_hook is None:
         codex_hook = any(
             (target / CODEX.hooks_dir / reg.script).is_file() for reg in CODEX.registrations
         )
+        codex_hook_detected = codex_hook
+    if from_home:
+        # Scripts found in ~/.codex/hooks are a user-level install made by
+        # hand, not a request: leave them, and the rest of init still runs.
+        if codex_hook_detected:
+            codex_hook = False
+        refused = [
+            flag for flag, on in (
+                ("--codex-hook", codex_hook), ("--cursor-hooks", cursor_hooks), ("--agy-hooks", agy_hooks),
+            ) if on
+        ]
+        if refused:
+            raise click.UsageError(home_hook_refusal(refused, target))
 
     # 'personal' scope makes /wrap typeable in every project, not just this
     # one. /wrap is the sole lifecycle command — /save and /ps are
@@ -1697,6 +1903,9 @@ def init(
     click.echo(f"  project slug: {slug}")
     if hook:
         click.echo("  automatic Claude hooks: enabled by --hook (SessionEnd reads the Claude transcript, PostCompact saves Claude Code's compaction summary; controls can pause/exclude both)")
+        # Before the dry-run branch, so --dry-run and a real run say the same.
+        if from_home:
+            click.echo(user_scope_allow_note(settings_config.path(Path.home(), target)))
     else:
         click.echo("  automatic Claude hooks: not installed (use --hook to opt in to SessionStart, prompt recall, transcript-derived SessionEnd capture, and compaction checkpoints)")
     if codex_hook:

@@ -83,12 +83,12 @@ CODEX_USER_PROMPT_SUBMIT = {
     "prompt": "how do production deploys roll back?",
 }
 
-#: The shape Orca (a third-party Codex wrapper) writes to hooks.json.
-_ORCA_COMMAND = ": orca-agent-hook-form=1; /bin/sh \"$HOME/.orca/agent-hooks/codex-hook.sh\" || :"
-ORCA_HOOKS = {
-    "description": "orca agent hooks",
+#: The shape a third-party Codex wrapper writes to hooks.json.
+_WRAPPER_COMMAND = ": wrapper-agent-hook-form=1; /bin/sh \"$HOME/.wrapper/agent-hooks/codex-hook.sh\" || :"
+WRAPPER_HOOKS = {
+    "description": "wrapper agent hooks",
     "hooks": {
-        event: [{"hooks": [{"type": "command", "command": _ORCA_COMMAND, "timeout": 10}]}]
+        event: [{"hooks": [{"type": "command", "command": _WRAPPER_COMMAND, "timeout": 10}]}]
         for event in ("SessionStart", "UserPromptSubmit", "PreToolUse", "Stop")
     },
 }
@@ -150,30 +150,30 @@ def test_merge_appends_after_existing_entries_and_moves_nothing(env):
     _, project = env
     hooks_json = project / ".codex" / "hooks.json"
     hooks_json.parent.mkdir()
-    hooks_json.write_text(json.dumps(ORCA_HOOKS, indent=2))
+    hooks_json.write_text(json.dumps(WRAPPER_HOOKS, indent=2))
 
     res = _init(project, "--codex-hook")
     assert res.exit_code == 0, res.output
     assert ".codex/hooks.json: merged" in res.output
 
     merged = json.loads(hooks_json.read_text())
-    assert merged["description"] == ORCA_HOOKS["description"]
-    for event, groups in ORCA_HOOKS["hooks"].items():
+    assert merged["description"] == WRAPPER_HOOKS["description"]
+    for event, groups in WRAPPER_HOOKS["hooks"].items():
         # Every existing group keeps its index: Codex's trust key is
         # <file>:<event>:<group>:<handler>, so a shifted group is an untrusted one.
         assert merged["hooks"][event][: len(groups)] == groups, event
     for event in ("SessionStart", "UserPromptSubmit"):
         assert len(merged["hooks"][event]) == 2
         assert merged["hooks"][event][1] == CODEX_HOOKS_BLOCK["hooks"][event][0]
-    assert merged["hooks"]["PreToolUse"] == ORCA_HOOKS["hooks"]["PreToolUse"]
-    assert merged["hooks"]["Stop"] == ORCA_HOOKS["hooks"]["Stop"]
+    assert merged["hooks"]["PreToolUse"] == WRAPPER_HOOKS["hooks"]["PreToolUse"]
+    assert merged["hooks"]["Stop"] == WRAPPER_HOOKS["hooks"]["Stop"]
 
 
 def test_rerun_is_idempotent(env):
     _, project = env
     hooks_json = project / ".codex" / "hooks.json"
     hooks_json.parent.mkdir()
-    hooks_json.write_text(json.dumps(ORCA_HOOKS, indent=2))
+    hooks_json.write_text(json.dumps(WRAPPER_HOOKS, indent=2))
     assert _init(project, "--codex-hook").exit_code == 0
     before = hooks_json.read_bytes()
 
@@ -188,7 +188,7 @@ def test_a_later_plain_init_keeps_the_codex_choice(env):
     _, project = env
     assert _init(project, "--codex-hook").exit_code == 0
     hooks_json = project / ".codex" / "hooks.json"
-    hooks_json.write_text(json.dumps(ORCA_HOOKS))  # someone replaced the file
+    hooks_json.write_text(json.dumps(WRAPPER_HOOKS))  # someone replaced the file
 
     res = _init(project)
     assert res.exit_code == 0, res.output
@@ -207,7 +207,7 @@ def test_no_codex_hook_skips_an_existing_install(env):
     _, project = env
     assert _init(project, "--codex-hook").exit_code == 0
     hooks_json = project / ".codex" / "hooks.json"
-    hooks_json.write_text(json.dumps(ORCA_HOOKS))
+    hooks_json.write_text(json.dumps(WRAPPER_HOOKS))
     before = hooks_json.read_bytes()
     assert _init(project, "--no-codex-hook").exit_code == 0
     assert hooks_json.read_bytes() == before
@@ -403,9 +403,9 @@ def test_doctor_and_update_cover_the_codex_copies(env, monkeypatch):
     _, project = env
     hooks_json = project / ".codex" / "hooks.json"
     hooks_json.parent.mkdir()
-    hooks_json.write_text(json.dumps(ORCA_HOOKS, indent=2))
+    hooks_json.write_text(json.dumps(WRAPPER_HOOKS, indent=2))
     assert _init(project, "--codex-hook").exit_code == 0
-    orca_bytes = hooks_json.read_bytes()
+    wrapper_bytes = hooks_json.read_bytes()
 
     statuses = {Path(s.path).name: s for s in hook_statuses(Path.home(), project)}
     assert set(statuses) == {START, PROMPT, END}
@@ -427,7 +427,7 @@ def test_doctor_and_update_cover_the_codex_copies(env, monkeypatch):
     assert stale.read_text(encoding="utf-8") == packaged_hooks()[PROMPT]
     assert hooks_current(DoctorContext(config=None)).passed
     # The registration and the other tool's entries are never rewritten.
-    assert hooks_json.read_bytes() == orca_bytes
+    assert hooks_json.read_bytes() == wrapper_bytes
 
 
 def test_user_level_codex_hooks_honour_codex_home(env, tmp_path, monkeypatch):

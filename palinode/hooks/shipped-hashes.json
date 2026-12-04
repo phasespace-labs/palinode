@@ -4,6 +4,11 @@
   "scripts": {
     "palinode-session-start.sh": [
       {
+        "sha256": "9b6e2bb4514816e7755545572adfe71823a0fc7e73d002b4c980da280eef730b",
+        "version": "0.26.0",
+        "released": "0.26.0"
+      },
+      {
         "sha256": "dca1930b772523b172deb9a045ca83a9ecbed0a6614ec45d60b759c1865c2f08",
         "version": "0.24.0",
         "released": "0.24.0"

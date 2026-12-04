@@ -76,6 +76,7 @@ Display overrides (shown to a person; programs get the server default):
 | `type` | string | `PersonMemory`, `Decision`, `ProjectSnapshot`, `Insight`, `ResearchRef`, `ActionItem` | yes |  | sent when set |
 | `slug` | string |  |  |  | not sent when empty |
 | `path` | string |  |  |  | sent when set |
+| `set_type` | boolean |  |  |  | sent only when true; cli, api, plugin only |
 | `core` | boolean |  |  |  | sent when set |
 | `entities` | array of string |  |  |  | sent when set |
 | `project` | string |  |  |  | not sent when empty |
@@ -96,6 +97,10 @@ Shorthands (a surface fills a required param from its own sugar):
 
 - **mcp, cli** `ps` → `type`: `ps` is shorthand for type=ProjectSnapshot; the surface sends the type.
 - **cli** `--file` → `content`: `palinode save --file PATH` reads the content from a file.
+
+Surface limits (a param only some surfaces advertise):
+
+- `set_type` on cli, api, plugin only: The palinode_save MCP schema is at its size budget (tests/test_mcp_schema_size_budget.py), and this flag would breach it. Spending that headroom is a decision, not a schema edit, so MCP does not advertise it yet; a legacy file is typed from the CLI, REST or the plugin.
 
 ### `session_end` — `/session-end`
 
@@ -118,6 +123,12 @@ Shorthands (a surface fills a required param from its own sugar):
 Surface limits (a param only some surfaces advertise):
 
 - `harness`, `cwd`, `model`, `trigger`, `session_id`, `duration_seconds` on cli, api only: Provenance a harness supplies about its own session: the session-end hook and `palinode session-end` fill it; an agent calling the MCP tool would have to invent it.
+
+### `project_init` — `/project/init`
+
+| Param | Type | Enum | Required | Server default (out of the box) | Forwarding |
+|---|---|---|---|---|---|
+| `slug` | string |  | yes |  | sent when set |
 
 <!-- END GENERATED: operation specs -->
 

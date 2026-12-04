@@ -23,6 +23,8 @@ from palinode.core import git_tools
 from palinode.core.config import config
 from palinode.core.envelope import envelope_complaint
 from palinode.core.operations import PROMPT_TASKS
+from palinode.core.parser import parse_frontmatter
+from palinode.core.project_record import is_project_record, record_path, update_record_pointer
 from palinode.core.relative_dates import normalize_lines, normalize_text
 from palinode.core.visibility import DAILY_ENTRY_PROJECT_LABEL
 from palinode.prompts import store_prompts_dir
@@ -181,6 +183,19 @@ def _status_pointer(individual_file: str | None, daily_rel: str) -> str:
         except ValueError:  # different drive (Windows) — keep what we have
             return individual_file
     return daily_rel
+
+
+def _record_target(project: str | None) -> str | None:
+    """``projects/<project>.md`` when it is a project record session-end would point, else None."""
+    if not project:
+        return None
+    rel = record_path(project)
+    try:
+        with open(os.path.join(_memory_base_dir(), rel), encoding="utf-8") as f:
+            meta, _ = parse_frontmatter(f.read())
+    except (OSError, ValueError):
+        return None
+    return rel if is_project_record(meta) else None
 
 
 class SessionEndRequest(BaseModel):
@@ -348,6 +363,7 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
             "dry_run": True,
             "daily_file": f"daily/{today}.md",
             "status_file": status_target,
+            "record_file": _record_target(project),
             "individual_file": None,
             "entry": session_entry,
             "committed": False,
@@ -471,14 +487,35 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
                 status_file, len(decisions or []), len(blockers or []),
             )
 
-    # Git commit (covers daily + status). One session-end is one logical event,
-    # so daily + status stay in a single commit — but it stages an explicit file
-    # list via the git_tools choke point, never a repo-wide sweep.
+    # The project record is the pointer, not the state: move its pointer to
+    # this session and leave its body alone. A no-op without a record; never
+    # creates one. With no individual file (deduplicated, or the save failed)
+    # only `last_activity` moves: the daily note is archived later, so it is no
+    # durable pointer.
+    record_file = None
+    if project:
+        try:
+            written = update_record_pointer(
+                project,
+                last_activity=now_iso,
+                latest_snapshot=_status_pointer(individual_file, "") if individual_file else None,
+            )
+        except Exception as e:  # noqa: BLE001 — the session is captured; the pointer is not
+            logger.error(f"session-end record pointer update failed (non-fatal): {e}")
+            written = None
+        if written:
+            record_file = f"projects/{project}.md"
+
+    # Git commit (covers daily + status + the record's pointer). One session-end
+    # is one logical event, so its files stay in a single commit — but it stages
+    # an explicit file list via the git_tools choke point, never a repo-wide sweep.
     committed = False
     if config.git.auto_commit:
         files_to_add = [daily_path]
         if status_file:
             files_to_add.append(os.path.join(_memory_base_dir(), status_file))
+        if record_file:
+            files_to_add.append(os.path.join(_memory_base_dir(), record_file))
         commit_msg = f"{config.git.commit_prefix} session-end: {today}"
         committed = git_tools.commit_memory_files(files_to_add, commit_msg)
 
@@ -502,6 +539,7 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
     response: dict[str, Any] = {
         "daily_file": f"daily/{today}.md",
         "status_file": status_file,
+        "record_file": record_file,
         "individual_file": individual_file,
         "entry": session_entry,
         "committed": committed,

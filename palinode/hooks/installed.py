@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from palinode.hooks import content_sha256, hook_version, packaged_scripts, shipped_hashes
+from palinode.hooks.claude import CLAUDE, user_settings
 from palinode.hooks.harnesses import HARNESSES
 from palinode.hooks.spec import (
     STATE_CURRENT,
@@ -77,16 +78,25 @@ def hook_statuses(home: Path, project_dir: Path) -> list[HookStatus]:
     """Every palinode hook registered across every harness, with its state.
 
     One entry per script path: a script registered from several config files
-    or events is one file on disk and is reported (and refreshed) once.
+    or events is one file on disk and is reported (and refreshed) once. A
+    registration ``hooks update`` rewrites to another form is inspected where
+    the new form points, so a script is never installed where it no longer
+    runs from.
     """
     packaged = packaged_scripts()
     by_path: dict[str, HookStatus] = {}
     for spec in HARNESSES:
-        for settings_path in spec.config_paths(home, project_dir):
+        for config in spec.distinct_config_files(home, project_dir):
+            if not config.inspected:
+                continue
+            settings_path = config.path(home, project_dir)
             for _event, handler in spec.handlers(settings_path):
                 command = handler.get("command")
                 if not isinstance(command, str):
                     continue
+                owned = spec.owns(command, project_dir, config)
+                if owned is not None and owned[1].upgrade and _writable(settings_path):
+                    command = owned[1].upgrade
                 for path in spec.runs(command, home, project_dir):
                     key = os.path.normpath(str(path))
                     if key in by_path:
@@ -212,13 +222,16 @@ def _fix_handler(reg: Registration, form, handler: dict) -> list[str]:
 
 def repair_registrations(
     spec: HarnessSpec, data: object, project_dir: Path, *, force: bool = False,
+    config: ConfigFile | None = None,
 ) -> list[str]:
     """Repair palinode's stale handlers in one parsed config file, in place.
 
     Only a handler :meth:`HarnessSpec.classify` recognises changes. A stale
     one, a form an earlier release wrote, becomes the current render: the
     pre-0.24.1 unquoted ``${CLAUDE_PROJECT_DIR}`` is quoted, an async
-    registration is made synchronous, and an old timeout is reset. An edited
+    registration is made synchronous, and an old timeout is reset. ``config``
+    is the file ``data`` was read from, when known: a form it retires (the
+    project form in Claude Code's user settings) is rewritten to its own. An edited
     one, palinode's command with fields no release wrote, keeps its fields
     unless ``force``; a legacy command in it is still upgraded, because the
     command is palinode's text, not the user's, and the old form breaks.
@@ -226,7 +239,7 @@ def repair_registrations(
     """
     changes: list[str] = []
     for _event, handler in spec.layout.handlers(data):
-        found = spec.classify(handler, project_dir)
+        found = spec.classify(handler, project_dir, config)
         if found is None:
             continue
         reg, form, state = found
@@ -265,6 +278,8 @@ class FilePlan:
     hooks_dir: Path
     render_form: int | None
     init_writes: bool
+    #: The config file this plan writes, whose retired forms are repaired.
+    config: ConfigFile | None = None
     #: Repairs to stale handlers, as reported.
     repairs: list[str] = field(default_factory=list)
     #: Owned handlers whose fields someone changed (``--force`` resets them).
@@ -319,12 +334,14 @@ def plan_registrations(home: Path, project_dir: Path) -> list[FilePlan]:
                         present.append((path, event, handler))
                 if not _writable(path):
                     continue
-                plan = FilePlan(spec, path, hooks_dir, config.render_form, config.init_writes)
+                plan = FilePlan(spec, path, hooks_dir, config.render_form, config.init_writes, config)
                 data = read_config(path)
                 if data is not None:
-                    plan.repairs = repair_registrations(spec, json.loads(json.dumps(data)), project_dir)
+                    plan.repairs = repair_registrations(
+                        spec, json.loads(json.dumps(data)), project_dir, config=config,
+                    )
                     for event, handler in spec.layout.handlers(data):
-                        found = spec.classify(handler, project_dir)
+                        found = spec.classify(handler, project_dir, config)
                         if found and found[2] == STATE_EDITED:
                             plan.edited.append(EditedRegistration(
                                 event, handler["command"], handler.get("timeout"), bool(handler.get("async")),
@@ -377,7 +394,7 @@ def apply_plan(
     path = plan.path
     exists = path.exists()
     data = json.loads(path.read_text(encoding="utf-8")) if exists else {}
-    changes = repair_registrations(plan.spec, data, project_dir, force=force)
+    changes = repair_registrations(plan.spec, data, project_dir, force=force, config=plan.config)
     adding = plan.new + (plan.removed + plan.not_offered if force else [])
     form = plan.render_form if plan.render_form is not None else 0
     for reg in adding:
@@ -439,3 +456,51 @@ def registrations_to_fix_by_hand(home: Path, project_dir: Path) -> list[HandFix]
                 elif _PROJECT_DIR_VAR.search(_DOUBLE_QUOTED.sub("", command)):
                     found.append(HandFix(path, command, FIX_UNQUOTED))
     return found
+
+
+# -- Claude Code's two user settings files ------------------------------------
+
+
+@dataclass
+class UserSettingsDivergence:
+    """The palinode hooks Claude Code's two user settings files register differently."""
+
+    #: ``$CLAUDE_CONFIG_DIR/settings.json``: what sessions with the variable read.
+    profile: Path
+    #: ``~/.claude/settings.json``: what sessions without it read.
+    default: Path
+    #: ``"<event> <script>"`` registered only in one of them.
+    only_profile: list[str]
+    only_default: list[str]
+
+
+def _palinode_hooks(path: Path, home: Path) -> set[str]:
+    return {
+        f"{event} {script.name}"
+        for event, handler in CLAUDE.handlers(path)
+        if isinstance(handler.get("command"), str)
+        for script in CLAUDE.runs(handler["command"], home, home)
+    }
+
+
+def user_settings_divergence(home: Path) -> UserSettingsDivergence | None:
+    """With ``CLAUDE_CONFIG_DIR`` set, how its settings file and ``~/.claude/settings.json`` differ.
+
+    Claude Code reads one user settings file per session, so a session
+    launched with the variable (a launcher's per-profile directory) misses a hook
+    registered only in the default file, and the reverse. None when the
+    variable does not move the file, when either file is absent, or when both
+    register the same palinode hooks.
+    """
+    profile = user_settings(home)
+    default = home / ".claude" / "settings.json"
+    if os.path.realpath(profile) == os.path.realpath(default):
+        return None
+    if not (profile.is_file() and default.is_file()):
+        return None
+    in_profile, in_default = _palinode_hooks(profile, home), _palinode_hooks(default, home)
+    if in_profile == in_default:
+        return None
+    return UserSettingsDivergence(
+        profile, default, sorted(in_profile - in_default), sorted(in_default - in_profile),
+    )

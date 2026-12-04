@@ -113,3 +113,22 @@ def test_the_unscoped_listing_still_lists_both(two_projects, live_api):
     )
     files = {row["file"] for row in json.loads(out.stdout)}
     assert {"decisions/alpha-batch.md", "decisions/beta-batch.md"} <= files
+
+
+RECORD_ID = "alpharecordheron"
+
+
+def test_a_projects_core_record_reaches_its_own_session(mem, live_api, tmp_path):
+    """A core ProjectSnapshot scoped to the project is injected there.
+
+    The digest used to move it into ``recent_snapshots``, which this hook
+    never renders, so ``projects/alpha.md`` and its siblings never reached a
+    session in their own repo.
+    """
+    scenarios._write(
+        mem, "projects/alpha.md", f"Alpha project record {RECORD_ID}.",
+        type="ProjectSnapshot", title="Alpha project record",
+        description=f"Record {RECORD_ID}", core=True, entities=["project/alpha"],
+    )
+    assert RECORD_ID in _session_start(tmp_path, live_api, PALINODE_PROJECT="alpha")
+    assert RECORD_ID not in _session_start(tmp_path, live_api, PALINODE_PROJECT="beta")

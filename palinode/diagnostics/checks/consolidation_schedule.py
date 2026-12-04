@@ -6,7 +6,7 @@
 the nightly selects on a per-project watermark, not a window, and the number
 only bounds how far back a cold or long-failed mark may reach. The cron lines
 that actually run those passes may also pass ``--days N``, and when
-they do the argument wins: the entry point reads ``--days`` from ``sys.argv``
+they do the argument wins: the entry point takes ``--days`` from its arguments
 and only falls back to the configured value when it is absent. Nothing
 announces the override.
 
@@ -122,14 +122,14 @@ class CronEntry:
     """One cron line that invokes the consolidation entry point.
 
     *days* is the value the entry point would use, or ``None`` when the line
-    passes no usable ``--days`` and the configured value therefore governs.
+    passes no usable ``--days``.
 
-    The two problem fields are separate because they have different
-    consequences. A line whose ``--days`` cannot be read still has a knowable
-    effective lookback — the entry point swallows the parse failure and falls
-    back to the config — whereas a line whose schedule cannot be read is one
-    cron will not run at all. Collapsing them into one "unparseable" would lose
-    that, and the whole point of this check is to say which number runs.
+    The two problem fields are separate because they fail in different places.
+    A line whose schedule cannot be read is one cron will not run at all. A
+    line whose ``--days`` cannot be read is one cron does run, every tick, and
+    the entry point rejects: it exits 2 with its usage and no pass happens.
+    Collapsing them into one "unparseable" would lose which of the two an
+    operator has to go and look at.
     """
 
     source: str
@@ -184,28 +184,25 @@ def _same_minute_collision(nightly: CronEntry, weekly: CronEntry) -> bool:
 def _parse_days(tokens: list[str]) -> tuple[int | None, str | None]:
     """The ``--days`` value on this line, and any reason it could not be read.
 
-    Mirrors the entry point exactly, including its limits: it looks for a bare
-    ``--days`` token and takes the next one, so the first occurrence wins and
-    the attached ``--days=3`` form is not seen at all. A line written that way
-    runs on the *configured* value, which is worth saying out loud rather than
-    reporting as a 3-day lookback nobody is getting.
+    Mirrors the entry point's parser: ``--days N`` and the attached
+    ``--days=N`` are both read, the last occurrence wins, and a value that is
+    missing or not an integer is an error there, not a fallback to the config.
     """
-    if "--days" in tokens:
-        index = tokens.index("--days")
-        if index + 1 >= len(tokens):
-            return None, "`--days` is the last token on the line, with no value after it"
-        raw = tokens[index + 1]
+    days: int | None = None
+    for index, token in enumerate(tokens):
+        if token == "--days":
+            if index + 1 >= len(tokens):
+                return None, "`--days` is the last token on the line, with no value after it"
+            raw, shown = tokens[index + 1], f"--days {tokens[index + 1]}"
+        elif token.startswith("--days="):
+            raw, shown = token.removeprefix("--days="), token
+        else:
+            continue
         try:
-            return int(raw), None
+            days = int(raw)
         except ValueError:
-            return None, f"`--days {raw}` is not an integer, so the entry point ignores it"
-    attached = [token for token in tokens if token.startswith("--days=")]
-    if attached:
-        return None, (
-            f"`{attached[0]}` uses the attached form, which the entry point does "
-            f"not read — it looks for `--days N` as two tokens"
-        )
-    return None, None
+            return None, f"`{shown}` is not an integer"
+    return days, None
 
 
 def parse_cron_line(line: str, *, source: str) -> CronEntry | None:
@@ -397,9 +394,9 @@ def _describe(mode: str, entries: list[CronEntry], configured: int) -> tuple[str
 
     if entry.days_problem:
         detail = (
-            f"{entry.days_problem}, so the configured {key}={configured} governs — "
-            f"effective {noun} {configured} day(s) from a line that reads as though "
-            f"it set one"
+            f"{entry.days_problem}, so the entry point rejects the line (exit 2) "
+            f"and no pass runs from it — no effective {noun}; the configured "
+            f"{key}={configured} is what a run without --days would use"
         )
     elif entry.days is None:
         detail = (

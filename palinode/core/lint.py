@@ -22,6 +22,17 @@ from palinode.core.skip_dirs import SKIP_FOR_LINT, is_skipped_path
 #: on every finding so the instruction reaches whichever surface renders it.
 CORE_GIST_REMEDIATION = "core = gist + pointer; move detail to the full file"
 
+
+def core_gist_chars(body: str) -> int:
+    """The size gist discipline measures: a memory's body, stripped, in chars.
+
+    One definition for the two places that apply ``context.core_gist_max_chars``:
+    this lint check, and the save path's admission rule (``core/save.py``), which
+    refuses a ``core: true`` body over the limit. Sharing it is what keeps a
+    body the save path accepted from coming back from lint as oversized.
+    """
+    return len(body.strip())
+
 # Marker written by Deliverable C (palinode_save auto-footer plumbing).
 # Wikilinks that appear under this marker count as satisfying the entity
 # requirement — the auto-footer is a derived view of ``entities:`` and
@@ -422,6 +433,9 @@ def run_lint_pass(*, file_paths: Collection[str] | None = None) -> dict[str, Any
     # one tier whose size is spent whether or not anyone wanted it. Past
     # `context.core_gist_max_chars` it has stopped being an index entry.
     oversized_core: list[dict[str, Any]] = []
+    # Who licensed each core memory to act (PROGRAM.md § Core Memory Policy):
+    # recorded when the writer supplied it, shown here, never enforced.
+    core_authority: list[dict[str, Any]] = []
     core_count = 0
 
     now = datetime.now(timezone.utc)
@@ -552,11 +566,16 @@ def run_lint_pass(*, file_paths: Collection[str] | None = None) -> dict[str, Any
             # forever. Advisory — nothing is disabled here.
             if not meta.get("expires_at"):
                 missing_expiry.append(path)
+            authority = meta.get("authority")
+            core_authority.append({
+                "file": path,
+                "authority": str(authority) if authority else None,
+            })
             # Gist discipline: core carries the gist and the pointer; the
             # detail lives in the file the pointer names. Measured on the body
             # in the same units the injection budget uses.
             gist_limit = config.context.core_gist_max_chars
-            body_chars = len(f.get("body", "").strip())
+            body_chars = core_gist_chars(f.get("body", ""))
             if gist_limit > 0 and body_chars > gist_limit:
                 oversized_core.append({
                     "file": path,
@@ -765,4 +784,5 @@ def run_lint_pass(*, file_paths: Collection[str] | None = None) -> dict[str, Any
         # report is a question for a human, never an instruction to merge.
         "entity_aliases": check_entity_aliases(entity_references),
         "core_count": core_count,
+        "core_authority": core_authority,
     }

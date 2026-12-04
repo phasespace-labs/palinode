@@ -101,6 +101,7 @@ describe("openclaw.plugin.json", () => {
       "palinode_blame",
       "palinode_explain",
       "palinode_depends",
+      "palinode_project_init",
       "palinode_corrections",
       "palinode_correction_preview",
       "palinode_correction_apply",

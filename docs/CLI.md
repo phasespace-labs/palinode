@@ -965,7 +965,8 @@ palinode hooks update [OPTIONS]
 ```
 
 Find every palinode hook registered in the Claude Code settings cascade
-(`~/.claude/settings.json`, `.claude/settings.json`, `.claude/settings.local.json`),
+(the user file, `$CLAUDE_CONFIG_DIR/settings.json` when `CLAUDE_CONFIG_DIR` is set and
+`~/.claude/settings.json` otherwise, then `.claude/settings.json` and `.claude/settings.local.json`),
 in Codex's hook layers (`hooks.json` and `config.toml` under `$CODEX_HOME`,
 default `~/.codex`, and under the project's `.codex/`), and in the project's Cursor
 `.cursor/hooks.json` and Antigravity `.agents/hooks.json`, and bring palinode's
@@ -990,7 +991,11 @@ each of Codex, Cursor and Antigravity has. Before a file changes it is copied to
   is quoted: `/bin/sh` splits it at a space in the project path, and the hook exits
   127. An async PostCompact handler, as v0.24.0 registered it, is made synchronous:
   Claude Code cancels an async hook, so compactions left no checkpoint. An old
-  timeout (the 15 s SessionEnd budget of v0.7–v0.8) is reset.
+  timeout (the 15 s SessionEnd budget of v0.7–v0.8) is reset. In your user settings
+  file, a `"${CLAUDE_PROJECT_DIR}"/.claude/hooks/…` command, quoted or not, becomes
+  `~/.claude/hooks/…`: `init --hook` run from your home directory wrote the project
+  form there before 0.26, and in the user file it runs each project's copy of the
+  script, usually absent. A project's own settings keep the project form.
 - **What you changed is kept.** A timeout no release wrote, or an async you added, is
   reported under `registrations_kept` and reset only with `--force`. An unquoted
   command in it is still quoted.
@@ -1628,6 +1633,53 @@ when consolidation started running a given prompt revision; set
 CLI-only: it is local file maintenance on your own store, not a memory
 operation, so it has no MCP or REST counterpart. Output: **auto**.
 
+### `palinode project`
+
+```
+palinode project [OPTIONS] COMMAND [ARGS]...
+```
+
+Create a project's record in the store.
+
+#### `palinode project init`
+
+```
+palinode project init [OPTIONS] SLUG
+```
+
+Create the two files a project needs. `projects/SLUG.md` is the project record:
+what the project is, its repo and remotes, where it runs, its rules, and a
+pointer to where its current state is. It is a `ProjectSnapshot` marked
+`record_kind: project-record` and `update_policy: replace`, so it is a living
+document and not a dated snapshot. `projects/SLUG-status.md` is the status
+layer: session-end appends a dated line to it, and nightly consolidation
+compacts into it. Until a project has one of these files, consolidation skips
+its notes and its log line suggests this command.
+
+Neither file is marked core. A file that already exists is reported as
+`exists` and left untouched, so running the command again changes nothing.
+Each file written is git-committed. `SLUG` is lowercase letters, digits and
+single hyphens.
+
+Afterwards consolidation compacts into the status file and never into the
+record: a project whose only file is a record is skipped with this command as
+the remedy, while a legacy `projects/SLUG.md` with no `record_kind` is still
+compacted into. Each session-end for the project updates two fields in the
+record's front matter, `last_activity` and `latest_snapshot` (the session note
+just written), in the same commit, and leaves its body alone.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--format [json\|text]` | auto | Output format |
+
+```bash
+palinode project init harbor
+```
+
+Also on MCP and the OpenClaw plugin (`palinode_project_init`) and REST
+(`POST /project/init`).
+Output: **auto**.
+
 ### `palinode push`
 
 ```
@@ -1839,12 +1891,20 @@ scoped to `PROJECT` (a slug like `checkout` or a typed ref `project/checkout`)
 and proposes corrective operations — read-only, applies nothing. Omit
 `PROJECT` to review the whole store.
 
+`--core` reviews every `core: true` memory instead, wherever it lives, and
+proposes one op per memory: `KEEP`, `PROPOSE_DEMOTE`, `PROPOSE_SET_EXPIRY`,
+`PROPOSE_TRIM_TO_GIST` or `PROPOSE_SUPERSEDE`, each with its reason. It is the
+on-demand form of the weekly core review
+([OPERATIONS.md](OPERATIONS.md#core-review)); like it, it applies nothing.
+
 | Option | Default | Meaning |
 |---|---|---|
+| `--core` | off | Review the core set: one proposed op per core memory |
 | `--format [json\|text]` | auto | Output format |
 
 ```bash
 palinode review checkout
+palinode review --core
 ```
 
 Output: **auto**.
@@ -1895,6 +1955,7 @@ README; the frontmatter fields are explained in
 | `--title TEXT` | derived | Title override |
 | `--slug TEXT` | derived from content | URL-safe filename slug |
 | `--path TEXT` | `<category>/<slug>.md` | File to write, relative to the memory dir and ending in `.md`. Refused together with `--slug`. See [Saving to a chosen path](#saving-to-a-chosen-path) |
+| `--set-type` | off | With `--path`: write `--type` into an existing file that has no `type` (a legacy file). See [Saving to a chosen path](#saving-to-a-chosen-path) |
 | `--core / --no-core` | unset | Mark as core (injected at every session start) |
 | `--confidence FLOAT` | none | Confidence 0.0–1.0, consumed by consolidation |
 | `--importance INTEGER` | none | Human-assigned priority 1–5, stored as `priority` |
@@ -1951,7 +2012,11 @@ The path is refused, with nothing written and no folder made, when it:
   write the name as it is on disk;
 - names a file that exists with a different `type`, or with none, such as a daily
   note. A path save rewrites a memory under its own type; only a save by slug
-  changes the type.
+  changes the type. The one exception is opt-in: `--set-type` (`set_type` on the
+  API and the OpenClaw plugin) writes the type into a file that has **no** type,
+  a legacy file from before types, and keeps its other front matter. It never
+  changes a type a file already has, and never types a daily note. The MCP tool
+  does not advertise it yet: its save schema is at its size budget.
 
 The folders named above are the ones the shared skip rule reserves
 (`palinode.core.skip_dirs.is_skipped_path`), so a widening of that rule widens

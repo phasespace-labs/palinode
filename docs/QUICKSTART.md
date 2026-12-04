@@ -169,7 +169,8 @@ processing scope described above.
 | `PostCompact` | `palinode-post-compact.sh` | Saves Claude Code’s compaction summary as a session checkpoint. |
 
 To remove these hooks permanently, inspect all three registration locations:
-user `~/.claude/settings.json`, project `.claude/settings.json`, and project-local
+user `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when that is
+set), project `.claude/settings.json`, and project-local
 `.claude/settings.local.json`. `palinode controls status` lists the observed
 Palinode hooks with their settings scope; it does not certify a running client.
 In each applicable JSON file, remove the Palinode command object from the

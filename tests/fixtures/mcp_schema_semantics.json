@@ -256,6 +256,15 @@
       "broken_link"
     ]
   },
+  "palinode_project_init": {
+    "description": "Create a project's record and its status file: projects/<slug>.md says what the project is, where it lives and where its current state is; projects/<slug>-status.md is what session-end appends to and nightly consolidation compacts into. An existing file is left untouched and reported as existing, so a second call does nothing, except a status file left with no live fact, which gets a fresh seed line and is reported as reseeded. Neither file is marked core.",
+    "params": {
+      "slug": {}
+    },
+    "required": [
+      "slug"
+    ]
+  },
   "palinode_prompt": {
     "description": "List, read, or activate versioned LLM prompts stored as memory files in the prompts/ directory. Use 'list' to browse available prompts, 'read' to view a specific prompt's content, or 'activate' to set a prompt version as active (deactivates others of the same task).",
     "params": {
@@ -336,6 +345,7 @@
   "palinode_review": {
     "description": "Advisory project-memory review. Composes the deterministic health signals (stale files, long-unresolved open questions, open contradictions, orphans, missing descriptions, wiki drift) scoped to a project, and proposes corrective ops (PROPOSE_ARCHIVE/UPDATE/SUPERSEDE). Read-only \u2014 proposes, never applies. Omit `project` to review the whole store.",
     "params": {
+      "core": {},
       "project": {}
     },
     "required": []

@@ -587,51 +587,128 @@ def _select_by_watermark(
     return kept, sorted(clamped), applied
 
 
-def _target_file_for(project_id: str, resolved: ResolvedProcessingPolicy | None = None) -> str | None:
-    """The file this project's compaction writes into, or ``None`` if it has none.
+#: Why a project has no target: nothing to compact into, or the capture
+#: controls keep consolidation away from it. Two outcomes, two remediations.
+NO_DOCUMENT = "no_document"
+EXCLUDED = "excluded"
+
+
+def _resolve_target(
+    project_id: str, resolved: ResolvedProcessingPolicy | None = None
+) -> tuple[str | None, str | None]:
+    """``(target_file, None)``, or ``(None, reason)`` with reason :data:`NO_DOCUMENT` or :data:`EXCLUDED`.
 
     Prefers the status layer, which is the fast-changing one, and falls back to
-    the project file. ``None`` means neither exists.
+    the project file. The fallback is refused when ``<slug>.md`` is a **project
+    record** (``record_kind: project-record``): the record is the pointer, not
+    the state, and compacting into it would rewrite the document an operator
+    keeps by hand. A legacy ``<slug>.md`` with no ``record_kind`` is still a
+    target, so a store that predates records keeps consolidating.
 
     A group whose subject has no project document is a **skip, not an error**.
     An entity ref like ``project/searxng`` appearing in one insight does not
     imply the store wants a ``projects/searxng.md``, and consolidation is not
     in the business of creating documents — it compacts into existing ones.
     """
+    from palinode.core.project_record import is_project_record
+
     if not automatic_note_processing_allowed({}, project_refs=[f"project/{project_id}"], resolved=resolved):
-        return None
+        return None, EXCLUDED
     projects_dir = os.path.join(config.memory_dir, "projects")
     status_file = os.path.join(projects_dir, f"{project_id}-status.md")
     if os.path.exists(status_file):
         meta, _, _ = _read_note(status_file)
-        return status_file if automatic_note_processing_allowed(meta, resolved=resolved) else None
+        if automatic_note_processing_allowed(meta, resolved=resolved):
+            return status_file, None
+        return None, EXCLUDED
     project_file = os.path.join(projects_dir, f"{project_id}.md")
     if os.path.exists(project_file):
         meta, _, _ = _read_note(project_file)
-        return project_file if automatic_note_processing_allowed(meta, resolved=resolved) else None
-    return None
+        if is_project_record(meta):
+            return None, NO_DOCUMENT
+        if automatic_note_processing_allowed(meta, resolved=resolved):
+            return project_file, None
+        return None, EXCLUDED
+    return None, NO_DOCUMENT
+
+
+def _target_file_for(project_id: str, resolved: ResolvedProcessingPolicy | None = None) -> str | None:
+    """The file this project's compaction writes into, or ``None`` if it has none.
+
+    See :func:`_resolve_target` for the order and for why a project record is
+    never a target.
+    """
+    return _resolve_target(project_id, resolved=resolved)[0]
 
 
 def _partition_by_target(
     grouped: dict[str, list[dict]],
     resolved: ResolvedProcessingPolicy | None = None,
-) -> tuple[dict[str, list[dict]], list[str]]:
-    """Split groups into those with a target document and those without.
+) -> tuple[dict[str, list[dict]], list[str], list[str]]:
+    """Split groups into those with a target, those with none, and those the controls exclude.
 
     Filtering here rather than letting the target read raise means a subject
     with no project document is a *reported skip* rather than a caught
     exception buried in the log. The run summary previously said
     ``status: success`` while every such group produced nothing, so the count
     below is the part that makes the result honest.
+
+    An excluded group is reported apart: ``project init`` would not make it a
+    target, so telling the operator to run it would be wrong.
     """
     keep: dict[str, list[dict]] = {}
     skipped: list[str] = []
+    excluded: list[str] = []
     for project_id, notes in grouped.items():
-        if _target_file_for(project_id, resolved=resolved) is None:
-            skipped.append(project_id)
-        else:
+        target, reason = _resolve_target(project_id, resolved=resolved)
+        if target is not None:
             keep[project_id] = notes
-    return keep, sorted(skipped)
+        elif reason == EXCLUDED:
+            excluded.append(project_id)
+        else:
+            skipped.append(project_id)
+    return keep, sorted(skipped), sorted(excluded)
+
+
+#: What an operator has to run to give a skipped project a document to compact into.
+NO_TARGET_REMEDIATION = (
+    "run `palinode project init <slug>` to create a project's record and the "
+    "status file consolidation compacts into"
+)
+
+
+def _log_no_target_skips(skipped: list[str]) -> None:
+    """Name the skipped projects and the command that gives each one a target.
+
+    A skipped group keeps its watermark, so its notes are selected again on
+    every run until the project has a document: the line has to say how to
+    end that, not only that it happened.
+    """
+    if not skipped:
+        return
+    logger.info(
+        "palinode.consolidation: %d group(s) skipped — no project document to "
+        "compact into: %s. To fix, %s.",
+        len(skipped),
+        ", ".join(skipped),
+        NO_TARGET_REMEDIATION,
+    )
+
+
+def _log_excluded_skips(excluded: list[str]) -> None:
+    """Name the projects the capture controls keep out of this pass.
+
+    Separate from the no-target line because the fix is not ``project init``:
+    the operator excluded these, and lifting that is their call.
+    """
+    if not excluded:
+        return
+    logger.info(
+        "palinode.consolidation: %d group(s) skipped — excluded from automatic "
+        "processing by capture controls: %s.",
+        len(excluded),
+        ", ".join(excluded),
+    )
 
 
 #: What an operator has to run to make an untagged target consolidatable.
@@ -708,6 +785,7 @@ def _record_skips(
     *,
     no_target: list[str],
     untagged: list[str],
+    excluded: list[str] = (),
 ) -> None:
     """Annotate a run summary with both skip classes.
 
@@ -720,6 +798,9 @@ def _record_skips(
     if no_target:
         result["groups_skipped_no_target"] = len(no_target)
         result["skipped_no_target_projects"] = no_target
+    if excluded:
+        result["groups_skipped_excluded"] = len(excluded)
+        result["skipped_excluded_projects"] = list(excluded)
     if untagged:
         result["groups_skipped_untagged"] = len(untagged)
         result["skipped_untagged_projects"] = untagged
@@ -892,6 +973,7 @@ def _advance_watermarks(
         (
             set(result.get("failed_projects") or [])
             | set(result.get("skipped_no_target_projects") or [])
+            | set(result.get("skipped_excluded_projects") or [])
             | set(result.get("skipped_untagged_projects") or [])
         )
         - set(resolved)
@@ -2211,14 +2293,9 @@ def _run_consolidation_unlocked(
         )
 
     grouped = _group_by_project(notes)
-    grouped, skipped_no_target = _partition_by_target(grouped, resolved=resolved)
-    if skipped_no_target:
-        logger.info(
-            "palinode.consolidation: %d group(s) skipped — no project document to "
-            "compact into: %s",
-            len(skipped_no_target),
-            ", ".join(skipped_no_target),
-        )
+    grouped, skipped_no_target, skipped_excluded = _partition_by_target(grouped, resolved=resolved)
+    _log_no_target_skips(skipped_no_target)
+    _log_excluded_skips(skipped_excluded)
     grouped, skipped_untagged = _partition_by_tagged_facts(grouped, resolved=resolved)
     _log_untagged_skips(skipped_untagged, resolved=resolved)
 
@@ -2333,7 +2410,7 @@ def _run_consolidation_unlocked(
     # store never archives and daily/ grows without bound.
     partition = _partition_notes_for_archive(
         notes,
-        unresolved=set(failed_projects) | set(skipped_no_target) | set(skipped_untagged),
+        unresolved=set(failed_projects) | set(skipped_no_target) | set(skipped_excluded) | set(skipped_untagged),
     )
     projects_compacted_ids = sorted(projects_compacted)
     decided = len(projects_compacted_ids) + len(projects_no_ops) + len(projects_all_ops_filtered)
@@ -2345,7 +2422,7 @@ def _run_consolidation_unlocked(
             "projects_compacted": len(projects_compacted_ids),
             "projects_compacted_ids": projects_compacted_ids,
             "projects_failed": len(failed_projects),
-            "projects_skipped": len(skipped_no_target) + len(skipped_untagged),
+            "projects_skipped": len(skipped_no_target) + len(skipped_excluded) + len(skipped_untagged),
             "notes_no_project": len(partition.no_project),
             "notes_no_project_retired": no_project_retired,
             "notes_today_kept": len(partition.today),
@@ -2362,7 +2439,10 @@ def _run_consolidation_unlocked(
             result["failed_projects"] = failed_projects
         # Same shape as yaml_parse_errors: a count of what silently
         # did not happen belongs in the result, not only the log.
-        _record_skips(result, no_target=skipped_no_target, untagged=skipped_untagged)
+        _record_skips(
+            result, no_target=skipped_no_target, untagged=skipped_untagged,
+            excluded=skipped_excluded,
+        )
         _record_no_ops(
             result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered
         )
@@ -2402,7 +2482,7 @@ def _run_consolidation_unlocked(
         "projects_compacted": len(projects_compacted_ids),
         "projects_compacted_ids": projects_compacted_ids,
         "projects_failed": len(failed_projects),
-        "projects_skipped": len(skipped_no_target) + len(skipped_untagged),
+        "projects_skipped": len(skipped_no_target) + len(skipped_excluded) + len(skipped_untagged),
         "notes_archived": len(retire),
         "notes_left_in_place": len(left_in_place),
         "notes_no_project": len(partition.no_project),
@@ -2414,7 +2494,10 @@ def _run_consolidation_unlocked(
         result["yaml_parse_errors"] = yaml_skipped
     if failed_projects:
         result["failed_projects"] = failed_projects
-    _record_skips(result, no_target=skipped_no_target, untagged=skipped_untagged)
+    _record_skips(
+        result, no_target=skipped_no_target, untagged=skipped_untagged,
+        excluded=skipped_excluded,
+    )
     _record_no_ops(result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered)
     return result
 
@@ -2553,14 +2636,9 @@ def _run_nightly_unlocked(
             "projects_compacted_ids": [],
         }
 
-    grouped, skipped_no_target = _partition_by_target(grouped, resolved=resolved)
-    if skipped_no_target:
-        logger.info(
-            "palinode.consolidation: %d group(s) skipped — no project document to "
-            "compact into: %s",
-            len(skipped_no_target),
-            ", ".join(skipped_no_target),
-        )
+    grouped, skipped_no_target, skipped_excluded = _partition_by_target(grouped, resolved=resolved)
+    _log_no_target_skips(skipped_no_target)
+    _log_excluded_skips(skipped_excluded)
     grouped, skipped_untagged = _partition_by_tagged_facts(grouped, resolved=resolved)
     _log_untagged_skips(skipped_untagged, resolved=resolved)
     
@@ -2715,7 +2793,7 @@ def _run_nightly_unlocked(
             "projects_compacted": len(projects_compacted_ids),
             "projects_compacted_ids": projects_compacted_ids,
             "projects_failed": len(failed_projects),
-            "projects_skipped": len(skipped_no_target) + len(skipped_untagged),
+            "projects_skipped": len(skipped_no_target) + len(skipped_excluded) + len(skipped_untagged),
             "projects_resolved": projects_resolved,
             "dry_run": True,
             "proposed_changes": proposed_changes,
@@ -2728,7 +2806,8 @@ def _run_nightly_unlocked(
         if watermark_clamped:
             nightly_result["watermark_clamped"] = watermark_clamped
         _record_skips(
-            nightly_result, no_target=skipped_no_target, untagged=skipped_untagged
+            nightly_result, no_target=skipped_no_target, untagged=skipped_untagged,
+            excluded=skipped_excluded,
         )
         _record_no_ops(
             nightly_result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered
@@ -2750,7 +2829,7 @@ def _run_nightly_unlocked(
         "projects_compacted": len(projects_compacted_ids),
         "projects_compacted_ids": projects_compacted_ids,
         "projects_failed": len(failed_projects),
-        "projects_skipped": len(skipped_no_target) + len(skipped_untagged),
+        "projects_skipped": len(skipped_no_target) + len(skipped_excluded) + len(skipped_untagged),
         "projects_resolved": projects_resolved,
         **total_stats,
     }
@@ -2760,7 +2839,10 @@ def _run_nightly_unlocked(
         nightly_result["failed_projects"] = failed_projects
     if watermark_clamped:
         nightly_result["watermark_clamped"] = watermark_clamped
-    _record_skips(nightly_result, no_target=skipped_no_target, untagged=skipped_untagged)
+    _record_skips(
+        nightly_result, no_target=skipped_no_target, untagged=skipped_untagged,
+        excluded=skipped_excluded,
+    )
     _record_no_ops(
         nightly_result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered
     )

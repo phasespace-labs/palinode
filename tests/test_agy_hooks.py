@@ -63,8 +63,8 @@ IN=$(cat)
 jq -n --arg ctx "$IN" '{hookSpecificOutput: {hookEventName: "X", additionalContext: $ctx}}'
 """
 
-#: The kind of hook another tool keeps in a hooks.json (Orca keeps one like
-#: it in the global ~/.gemini/config/hooks.json); init must leave it alone.
+#: The kind of hook another tool keeps in a hooks.json (a wrapper may keep one
+#: like it in the global ~/.gemini/config/hooks.json); init must leave it alone.
 OTHER_HOOK = {"PreInvocation": [{"type": "command", "command": "/bin/true", "timeout": 10}],
               "PreToolUse": [{"matcher": "*", "hooks": [{"command": "/bin/true"}]}]}
 
@@ -204,11 +204,11 @@ def test_init_installs_the_agy_hooks(tmp_path):
 def test_init_merges_beside_existing_hooks(tmp_path):
     hooks_json = tmp_path / ".agents" / "hooks.json"
     hooks_json.parent.mkdir()
-    hooks_json.write_text(json.dumps({"orca-status": OTHER_HOOK}))
+    hooks_json.write_text(json.dumps({"wrapper-status": OTHER_HOOK}))
     result = _init(tmp_path, "--agy-hooks")
     assert ".agents/hooks.json: merged" in result.output
     config = json.loads(hooks_json.read_text())
-    assert config["orca-status"] == OTHER_HOOK
+    assert config["wrapper-status"] == OTHER_HOOK
     assert set(config["palinode"]) == {"SessionStart", "PreInvocation"}
 
 
@@ -256,7 +256,7 @@ def test_discovery_finds_both_scripts_on_each_command_and_ignores_other_hooks(ag
     home, project = agy_project
     hooks_json = project / ".agents" / "hooks.json"
     config = json.loads(hooks_json.read_text())
-    config["orca-status"] = OTHER_HOOK
+    config["wrapper-status"] = OTHER_HOOK
     hooks_json.write_text(json.dumps(config))
     statuses = {s.path: s for s in hook_statuses(home, project)}
     hooks_dir = project / ".agents" / "hooks"

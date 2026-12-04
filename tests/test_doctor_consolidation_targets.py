@@ -200,6 +200,9 @@ def test_an_old_daily_note_does_not_widen_the_scan(store):
         (("alpha-status.md", "alpha.md"), "alpha-status.md"),
         (("alpha.md",), "alpha.md"),
         ((), None),
+        # A project record is the pointer, never the target.
+        (("alpha.md:record",), None),
+        (("alpha-status.md", "alpha.md:record"), "alpha-status.md"),
     ],
 )
 def test_target_derivation_matches_the_runner(store, monkeypatch, layout, expected):
@@ -208,8 +211,10 @@ def test_target_derivation_matches_the_runner(store, monkeypatch, layout, expect
     This is the guard that keeps the copy honest."""
     from palinode.consolidation import runner
 
-    for name in layout:
-        (store / "projects" / name).write_text("x\n", encoding="utf-8")
+    for entry in layout:
+        name, _, kind = entry.partition(":")
+        text = "---\nrecord_kind: project-record\n---\n\nx\n" if kind == "record" else "x\n"
+        (store / "projects" / name).write_text(text, encoding="utf-8")
     monkeypatch.setattr(global_config, "memory_dir", str(store))
 
     mine = _target_for(store / "projects", "alpha")

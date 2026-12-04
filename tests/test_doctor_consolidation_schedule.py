@@ -454,24 +454,25 @@ def test_a_line_whose_schedule_is_not_a_schedule_is_flagged(cron: Path) -> None:
     assert "cron will not run this line at all" in result.message
 
 
-def test_a_non_integer_days_is_flagged_and_the_config_value_reported(cron: Path) -> None:
+def test_a_non_integer_days_is_flagged_as_a_line_the_entry_point_rejects(cron: Path) -> None:
     _write(cron, _NIGHTLY.format(days="three"))
 
     result = consolidation_schedule_effective(_ctx(nightly=1))
 
     assert result.passed is False
     assert "`--days three` is not an integer" in result.message
-    assert "consolidation.nightly.lookback_days=1 governs" in result.message
+    assert "rejects the line (exit 2) and no pass runs from it" in result.message
+    assert "consolidation.nightly.lookback_days=1 is what a run without --days would use" in result.message
 
 
-def test_the_attached_days_form_the_entry_point_cannot_read_is_flagged(cron: Path) -> None:
+def test_the_attached_days_form_is_read_as_the_entry_point_reads_it(cron: Path) -> None:
     _write(cron, "0 11 * * * root python -m palinode.consolidation.cron --nightly --days=3")
 
     result = consolidation_schedule_effective(_ctx(nightly=1))
 
     assert result.passed is False
-    assert "attached form" in result.message
-    assert "effective catch-up bound 1 day(s)" in result.message
+    assert "runs --days 3 but consolidation.nightly.lookback_days=1" in result.message
+    assert "effective catch-up bound is 3 day(s), not 1" in result.message
 
 
 def test_days_as_the_last_token_is_flagged(cron: Path) -> None:
@@ -481,6 +482,39 @@ def test_days_as_the_last_token_is_flagged(cron: Path) -> None:
 
     assert result.passed is False
     assert "no value after it" in result.message
+    assert "rejects the line (exit 2)" in result.message
+
+
+@pytest.mark.parametrize(
+    ("flags", "days", "problem"),
+    [
+        ("--days 3", 3, None),
+        ("--days=3", 3, None),
+        ("--days 3 --days 5", 5, None),
+        ("--days 3 --days=5", 5, None),
+        ("--days three", None, "`--days three` is not an integer"),
+        ("--days=three", None, "`--days=three` is not an integer"),
+        ("--days", None, "`--days` is the last token on the line, with no value after it"),
+    ],
+)
+def test_days_on_a_cron_line_is_read_the_way_the_entry_point_parses_it(
+    flags: str, days: int | None, problem: str | None
+) -> None:
+    """The check describes a line it does not run, so its reading of ``--days``
+    is held to the entry point's own parser, not to a description of it."""
+    from palinode.consolidation.cron import _parse_args
+
+    entry = parse_cron_line(
+        f"0 11 * * * root python -m palinode.consolidation.cron {flags}", source="x:1"
+    )
+
+    assert (entry.days, entry.days_problem) == (days, problem)
+    if problem is None:
+        assert _parse_args(flags.split()).days == days
+    else:
+        with pytest.raises(SystemExit) as raised:
+            _parse_args(flags.split())
+        assert raised.value.code == 2
 
 
 def test_two_entries_for_one_pass_are_reported_as_ambiguous_not_guessed(cron: Path) -> None:

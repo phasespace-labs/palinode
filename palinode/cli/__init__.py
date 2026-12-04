@@ -7,6 +7,7 @@ from palinode.core.config import config
 _cli_logger = logging.getLogger("palinode.config")
 from palinode.cli.aliases import aliases
 from palinode.cli.handoff import handoff
+from palinode.cli.project import project
 from palinode.cli.prime import prime
 from palinode.cli.search import search
 from palinode.cli.save import save
@@ -120,6 +121,7 @@ main.add_command(list_cmd, name="list")
 main.add_command(lint)
 main.add_command(aliases)
 main.add_command(handoff)
+main.add_command(project)
 main.add_command(resolve)
 main.add_command(review)
 main.add_command(corrections)

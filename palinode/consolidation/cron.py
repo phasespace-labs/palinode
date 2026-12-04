@@ -28,9 +28,17 @@ consults the activity gate (``consolidation.auto_gate``) first and exits 0
 quietly when a pass is not yet due, so the cron can fire as often as hourly and
 the pass lands on use rather than on the calendar. ``--ignore-gate`` forces the
 pass, which is what a hand-run recovery wants. See ``docs/OPERATIONS.md``.
+
+``--dry-run`` previews the pass this entry point would run: the model is asked
+for its proposals and the summary is logged, but no memory file, commit,
+watermark or gate state is written. The gate still applies, so add
+``--ignore-gate`` to preview a pass that is not yet due. Any other flag is an
+error (exit 2, usage on stderr): this entry point used to ignore what it did
+not recognise, and a mistyped or unsupported flag then ran the real pass.
 """
 from __future__ import annotations
 
+import argparse
 import logging
 import sys
 from datetime import UTC, datetime
@@ -44,33 +52,83 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("palinode.consolidation.cron")
 
 
-def main() -> None:
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    """Parse the entry point's flags; an unrecognised one exits 2 with usage.
+
+    ``allow_abbrev=False`` because a prefix that argparse would otherwise
+    expand (``--dry`` to ``--dry-run``, ``--night`` to ``--nightly``) is one
+    more way for a line to mean something other than what was typed.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m palinode.consolidation.cron",
+        description="Run a scheduled consolidation pass: the weekly full "
+                    "compaction, or the lightweight nightly with --nightly. "
+                    "The activity gate decides whether a pass is due.",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--nightly", action="store_true",
+        help="Run the nightly pass (UPDATE/SUPERSEDE, per-project watermark) "
+             "instead of the weekly one.",
+    )
+    parser.add_argument(
+        "--days", type=int, default=None, metavar="N",
+        help="Weekly: the lookback window in days. Nightly: the catch-up "
+             "bound, how far back a cold or failed watermark may reach. "
+             "Defaults to the configured value.",
+    )
+    parser.add_argument(
+        "--ignore-gate", action="store_true",
+        help="Run even when the activity gate says a pass is not yet due.",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Preview the pass and log what it would change. Writes no memory "
+             "file, commit, watermark or gate state.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    # Before the enabled check: a flag this entry point does not know is an
+    # error whatever the config says, and --help must answer on any host.
+    args = _parse_args(argv)
+
     if not config.consolidation.enabled:
         logger.info("Consolidation is disabled in config. Exiting.")
         sys.exit(0)
 
-    nightly = "--nightly" in sys.argv
-
-    # Parse --days N (default: config value). Weekly: the lookback window.
-    # Nightly: the catch-up bound — see the module docstring.
-    lookback = None
-    if "--days" in sys.argv:
-        try:
-            idx = sys.argv.index("--days")
-            lookback = int(sys.argv[idx + 1])
-        except (IndexError, ValueError):
-            pass
+    nightly = args.nightly
+    dry_run = args.dry_run
+    # Weekly: the lookback window. Nightly: the catch-up bound — see the
+    # module docstring. None means the configured value.
+    lookback = args.days
 
     mode = "nightly" if nightly else "weekly"
 
-    if "--ignore-gate" not in sys.argv:
+    if not args.ignore_gate:
         decision = activity_gate.evaluate(mode)
         if not decision.should_run:
             # One line, with both numerators and both denominators: an operator
             # asking "why didn't it run last night" gets the answer from the
             # cron log alone, without reconstructing the state file by hand.
-            logger.info("Skipping %s consolidation — %s", mode, decision.reason)
+            logger.info(
+                "Skipping %s consolidation — %s%s",
+                mode,
+                decision.reason,
+                # A preview that previews nothing needs to say how to get one.
+                "; nothing to preview — add --ignore-gate to preview a forced pass"
+                if dry_run
+                else "",
+            )
             sys.exit(0)
+
+    if dry_run:
+        logger.info(
+            "Dry run — previewing the %s pass; no memory file, commit, "
+            "watermark or gate state will be written",
+            mode,
+        )
 
     if nightly:
         # Said on every run, because the number in the cron line did not change
@@ -88,18 +146,21 @@ def main() -> None:
     started_at = datetime.now(UTC)
     try:
         if nightly:
-            result = run_nightly(lookback_days=lookback)
+            result = run_nightly(lookback_days=lookback, dry_run=dry_run)
         else:
-            result = run_consolidation(lookback_days=lookback)
+            result = run_consolidation(lookback_days=lookback, dry_run=dry_run)
     except ConsolidationAlreadyRunning as error:
-        activity_gate.record_outcome(
-            mode,
-            started_at=started_at,
-            finished_at=datetime.now(UTC),
-            status="lock_refused",
-            lookback_days=lookback,
-            error=f"{type(error).__name__}: {error}",
-        )
+        # The history is of scheduled attempts. A refused preview is not one,
+        # and the runner records nothing for a dry run either.
+        if not dry_run:
+            activity_gate.record_outcome(
+                mode,
+                started_at=started_at,
+                finished_at=datetime.now(UTC),
+                status="lock_refused",
+                lookback_days=lookback,
+                error=f"{type(error).__name__}: {error}",
+            )
         logger.error("%s", error)
         raise SystemExit(1) from None
 
@@ -120,7 +181,10 @@ def main() -> None:
             or "run `palinode bootstrap-ids --file projects/<project>-status.md`",
         )
 
-    logger.info(f"Consolidation complete: {result}")
+    if dry_run:
+        logger.info(f"Dry run complete — nothing was applied: {result}")
+    else:
+        logger.info(f"Consolidation complete: {result}")
 
 
 if __name__ == "__main__":

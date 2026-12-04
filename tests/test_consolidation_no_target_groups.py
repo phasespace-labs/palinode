@@ -79,17 +79,18 @@ def test_target_is_none_when_no_document_exists(store):
 def test_partition_splits_on_target_existence(store):
     grouped = {"alpha": [{"content": "x"}], "ghost": [{"content": "y"}]}
 
-    keep, skipped = runner._partition_by_target(grouped)
+    keep, skipped, excluded = runner._partition_by_target(grouped)
 
     assert list(keep) == ["alpha"]
     assert skipped == ["ghost"]
+    assert excluded == []
 
 
 def test_partition_sorts_skips_for_stable_reporting(store):
     """Names chosen to have no project document, so all three are skips."""
     grouped = {k: [] for k in ("zeta-none", "alpha-none", "mid-none")}
 
-    _, skipped = runner._partition_by_target(grouped)
+    _, skipped, _ = runner._partition_by_target(grouped)
 
     assert skipped == ["alpha-none", "mid-none", "zeta-none"], (
         "unstable order makes diffs noisy"

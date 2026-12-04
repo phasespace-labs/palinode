@@ -263,6 +263,12 @@ def _split_log_section(body: str) -> tuple[str, list[str], str]:
     return body[:idx], section.splitlines(), after
 
 
+def outside_log_section(body: str) -> str:
+    """*body* without its ``## Consolidation Log`` section: the document's own lines."""
+    before, _, after = _split_log_section(body)
+    return before + after
+
+
 def _parse_items(lines: list[str]) -> list[tuple]:
     """Parse log-section lines into ``("block", date, lines)`` / ``("raw", line)``.
 

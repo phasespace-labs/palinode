@@ -125,7 +125,7 @@ or `palinode doctor`; switching back to hybrid requires a reindex.
 Automatic consolidation runs from one entry point:
 
 ```bash
-cd /path/to/palinode && PALINODE_DIR=~/palinode venv/bin/python -m palinode.consolidation.cron [--nightly] [--days N]
+cd /path/to/palinode && PALINODE_DIR=~/palinode venv/bin/python -m palinode.consolidation.cron [--nightly] [--days N] [--ignore-gate] [--dry-run]
 ```
 
 **The crontab is an upper bound on how often the pass may run, not the trigger.**
@@ -247,11 +247,40 @@ Notes:
   `--respect-gate` (`respect_gate: true`) to opt one into the same policy.
 - **`--ignore-gate`** forces the cron entry point through, for a hand-run
   recovery.
+- **`--dry-run`** previews the pass the cron entry point would run. It asks the
+  model for its proposals and logs the summary, and writes no memory file,
+  commit, watermark or gate state. The gate still applies, so add
+  `--ignore-gate` to preview a pass that is not yet due.
+- **Any other flag is an error.** The entry point exits 2 with its usage and
+  runs nothing; `--help` lists the flags it takes.
 - **Set `consolidation.auto_gate.enabled: false`** to restore pure wall-clock
   behaviour.
 - **Current state is on `/status`** under `consolidation_gate` (`palinode
   status --format json`): the configured thresholds plus, per mode, the last
   run, hours elapsed, sessions since, and whether a pass is due now.
+
+### Core review
+
+Consolidation never looks at the core set as a whole, so a separate weekly job
+reviews every `core: true` memory and proposes what to do with each (PROGRAM.md
+§ Core Memory Policy). It is deterministic and needs no model, so it has no
+activity gate and is safe to run on the host on a plain weekly schedule:
+
+```cron
+# Weekly, Sundays, an hour after the weekly consolidation tick above.
+0 13 * * 0 cd /path/to/palinode && PALINODE_DIR=~/palinode venv/bin/python -m palinode.core.core_review >> logs/core-review.log 2>&1
+```
+
+It writes `{PALINODE_DIR}/logs/core-review-<date>.md` (a second run on the
+same day replaces it) and **changes no memory file**. The next session-start
+digest (`/context/prime`, `palinode_session_init`, `palinode prime` and the
+SessionStart hook) carries a one-line pointer to the newest report whenever it
+proposes anything; read it with `palinode_read`. `logs/` is never memory, so
+the report is not indexed, consolidated, linted or injected as core, and it is
+not committed.
+
+`--dry-run` prints the report and writes nothing. To run the same review on
+demand without writing a report: `palinode review --core`.
 
 ---
 
@@ -534,6 +563,7 @@ The largest component is the vector index (1024 floats per chunk).
 ### Log files
 
 - **API operations log:** `{PALINODE_DIR}/logs/operations.jsonl`
+- **Core review reports:** `{PALINODE_DIR}/logs/core-review-<date>.md`, one per weekly run
 - **MCP audit log:** `{PALINODE_DIR}/.audit/mcp-calls.jsonl` (every tool call with timing)
 
 ### Backup strategy

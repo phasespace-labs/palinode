@@ -34,13 +34,15 @@ from palinode import mcp
 from palinode.cli import main
 from palinode.cli._api import api_client
 from palinode.cli.list_cmd import list_cmd
+from palinode.cli.project import init as project_init_command
 from palinode.cli.read import read as read_command
 from palinode.cli.save import save as save_command
 from palinode.cli.search import search as search_command
 from palinode.cli.session_end import session_end as session_end_command
 from palinode.core import operations, parity
 from palinode.core.operations import (
-    LIST, READ, SAVE, SEARCH, SESSION_END, OperationSpec, Param, build_payload, schema_properties,
+    LIST, PROJECT_INIT, READ, SAVE, SEARCH, SESSION_END, OperationSpec, Param, build_payload,
+    schema_properties,
 )
 
 _READ_PATH = "people/alice.md"
@@ -93,6 +95,11 @@ SURFACES: dict[str, Surfaces] = {
         # server's envelope guard reads their absence as an absorbed tool call.
         cli_asserts=frozenset({"decisions", "blockers"}),
     ),
+    "project_init": Surfaces(
+        "palinode_project_init", {"slug": "q"},
+        lambda **kw: api_client.project_init("q", **kw),
+        project_init_command, ("project", "init", "q", "--format", "json"),
+    ),
 }
 
 SPEC_PARAMS = [
@@ -143,6 +150,11 @@ _RESPONSES = {
     READ.endpoint: {"content": ""},
     SAVE.endpoint: {"file_path": "decisions/q.md", "id": "decisions/q"},
     SESSION_END.endpoint: {"daily_file": "daily/2026-11-12.md", "status_file": None},
+    PROJECT_INIT.endpoint: {
+        "slug": "q",
+        "record": {"file": "projects/q.md", "state": "exists"},
+        "status": {"file": "projects/q-status.md", "state": "exists"},
+    },
 }
 
 
@@ -407,11 +419,13 @@ def _rest_fields(spec: OperationSpec) -> dict[str, tuple[typing.Any, bool, list 
     """
     import inspect
 
-    if spec in (SEARCH, SAVE, SESSION_END):
+    if spec in (SEARCH, SAVE, SESSION_END, PROJECT_INIT):
         if spec is SEARCH:
             from palinode.api.routers.search import SearchRequest as model
         elif spec is SAVE:
             from palinode.api.routers.memory import SaveRequest as model
+        elif spec is PROJECT_INIT:
+            from palinode.api.routers.project import ProjectInitRequest as model
         else:
             from palinode.api.routers.session import SessionEndRequest as model
 

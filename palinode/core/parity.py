@@ -188,6 +188,7 @@ ADMIN_EXEMPT_OPERATIONS: frozenset[str] = frozenset(
 # Re-exported for the registry below and for the parity tests. Production code
 # imports these from ``palinode.core.operations``, never from this module.
 from palinode.core.operations import LIST as _SPEC_LIST  # noqa: E402
+from palinode.core.operations import PROJECT_INIT as _SPEC_PROJECT_INIT  # noqa: E402
 from palinode.core.operations import READ as _SPEC_READ  # noqa: E402
 from palinode.core.operations import SAVE as _SPEC_SAVE  # noqa: E402
 from palinode.core.operations import SESSION_END as _SPEC_SESSION_END  # noqa: E402
@@ -287,6 +288,19 @@ REGISTRY: tuple[Operation, ...] = (
         api_endpoint=("POST", "/session-end"),
         known_drift={},
         cli_dests={"decisions": "decision", "blockers": "blocker"},
+    ),
+    # ── project_init ────────────────────────────────────────────────────────
+    # Defined in core/operations.py (ADR-022). Creates a project's record and
+    # its status layer. The OpenClaw plugin opts in (ADR-019 §3.1: a plugin MAY
+    # expose any operation) as a thin client of the same endpoint.
+    Operation(
+        name="project_init",
+        canonical_params=_from_spec(_SPEC_PROJECT_INIT),
+        cli_command="project init",
+        mcp_tool="palinode_project_init",
+        api_endpoint=("POST", "/project/init"),
+        plugin_tool="palinode_project_init",
+        known_drift={},
     ),
     # ── consolidate ─────────────────────────────────────────────────────────
     Operation(
@@ -729,10 +743,14 @@ REGISTRY: tuple[Operation, ...] = (
     # Advisory project-memory review. Composes the deterministic lint signals
     # scoped to a project and proposes corrective ops (read-only). Plugin-exempt
     # like the other quality/maintenance ops (lint/topic_coverage/consolidate).
+    # `core` reviews the core: true set instead (the weekly core review's
+    # on-demand form): one proposed op per memory, still read-only.
     Operation(
         name="review",
         canonical_params=(
             CanonicalParam(name="project", type="string"),
+            CanonicalParam(name="core", type="boolean",
+                           notes="Review the core: true memories instead."),
         ),
         cli_command="review",
         mcp_tool="palinode_review",

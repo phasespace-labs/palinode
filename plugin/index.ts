@@ -801,9 +801,19 @@ const palinodePlugin = {
                 "in place of <category>/<slug>.md. Not with slug.",
             }),
           ),
+          set_type: Type.Optional(
+            Type.Boolean({
+              description:
+                "With path: write `type` into an existing file that has no type (a legacy file). " +
+                "Without it, a path save refuses an untyped file. A typed file keeps its type.",
+            }),
+          ),
           core: Type.Optional(
             Type.Boolean({
-              description: "If true, this memory is always injected at session start (core memory)",
+              description:
+                "If true, this memory is always injected at session start (core memory). Only for who the " +
+                "user is and how to work with them, an active project (gist + pointer), or a standing rule " +
+                "that changes agent behaviour.",
             }),
           ),
           project: Type.Optional(
@@ -924,7 +934,7 @@ const palinodePlugin = {
         }),
         async execute(_toolCallId: string, params: any) {
           try {
-            const result = await palinodeFetch(
+            const res = await palinodeFetchWithStatus(
               cfg.palinodeApiUrl,
               "/save",
               {
@@ -932,6 +942,21 @@ const palinodePlugin = {
                 body: JSON.stringify(params),
               },
             );
+            if (!res.ok) {
+              // A refusal names its rule and its remedy (a core save over the
+              // gist size, say), so the server's own text is passed on.
+              const detail = res.body?.detail ?? `${res.status} ${res.statusText}`;
+              return {
+                details: {},
+                content: [
+                  {
+                    type: "text",
+                    text: `Palinode save failed: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`,
+                  },
+                ],
+              };
+            }
+            const result = res.body;
 
             // An append is a different act from an overwrite, so the receipt
             // says which one happened. The MCP and CLI receipts do the same:
@@ -941,12 +966,16 @@ const palinodePlugin = {
               result.save_outcome === "appended"
                 ? "Appended to Palinode"
                 : "Saved to Palinode";
+            // Core admission: the server gave this core memory an expiry the caller did not.
+            const stamped = result.core_expires_at_stamped
+              ? ` [core: expires_at stamped ${result.core_expires_at_stamped}; set metadata.expires_at to choose another]`
+              : "";
             return {
               details: {},
               content: [
                 {
                   type: "text",
-                  text: `${verb}: ${result.file_path} (${result.id})`,
+                  text: `${verb}: ${result.file_path} (${result.id})${stamped}`,
                 },
               ],
             };
@@ -1126,6 +1155,40 @@ const palinodePlugin = {
             }
         },
     }, { name: "palinode_depends" });
+
+    api.registerTool({
+        name: "palinode_project_init",
+        label: "Palinode Project Init",
+        description:
+          "Create a project's record and its status file: projects/<slug>.md says what the " +
+          "project is, where it lives and where its current state is; " +
+          "projects/<slug>-status.md is what session-end appends to and nightly " +
+          "consolidation compacts into. An existing file is left untouched and reported " +
+          "as existing, so a second call does nothing, except a status file left with no " +
+          "live fact, which gets a fresh seed line and is reported as reseeded. Neither " +
+          "file is marked core.",
+        parameters: Type.Object({
+            slug: Type.String({
+                description: "Project slug: lowercase letters, digits and single hyphens (e.g. 'my-app').",
+            }),
+        }),
+        async execute(_id: string, params: any) {
+            try {
+                // The server validates the slug; its refusal names the rule, so it is passed on.
+                const res = await palinodeFetchWithStatus(cfg.palinodeApiUrl, "/project/init", {
+                    method: "POST",
+                    body: JSON.stringify({ slug: params.slug }),
+                });
+                if (!res.ok) {
+                    const detail = res.body?.detail ?? `${res.status} ${res.statusText}`;
+                    return { details: {}, content: [{ type: "text", text: `Project init failed: ${typeof detail === "string" ? detail : JSON.stringify(detail)}` }] };
+                }
+                return { details: {}, content: [{ type: "text", text: JSON.stringify(res.body, null, 2) }] };
+            } catch (err) {
+                return { details: {}, content: [{ type: "text", text: `Project init failed: ${String(err)}` }] };
+            }
+        },
+    }, { name: "palinode_project_init" });
 
     api.registerTool({
         name: "palinode_corrections",

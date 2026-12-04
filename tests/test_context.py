@@ -13,10 +13,10 @@ def test_search_hybrid_context_boost():
                     # Two results: palinode file and other-project file, initially ranked equally
                     mock_vec.return_value = [
                         {"file_path": "/mem/projects/palinode-adr.md", "content": "ADR-004", "score": 0.85},
-                        {"file_path": "/mem/projects/kmd-adr.md", "content": "ADR-052", "score": 0.86},
+                        {"file_path": "/mem/projects/other-project-adr.md", "content": "ADR-052", "score": 0.86},
                     ]
                     mock_fts.return_value = [
-                        {"file_path": "/mem/projects/kmd-adr.md", "content": "ADR-052", "score": 0.7},
+                        {"file_path": "/mem/projects/other-project-adr.md", "content": "ADR-052", "score": 0.7},
                         {"file_path": "/mem/projects/palinode-adr.md", "content": "ADR-004", "score": 0.6},
                     ]
                     # Entity lookup: project/palinode maps to the palinode file
@@ -117,9 +117,9 @@ def test_search_vector_context_boost():
     with patch("palinode.core.store.search") as mock_vec:
         with patch("palinode.core.store.get_db"):
             with patch("palinode.core.store.get_entity_files") as mock_entities:
-                # kmd ranks higher by raw cosine (rank 0) than palinode (rank 1)
+                # other-project ranks higher by raw cosine (rank 0) than palinode (rank 1)
                 mock_vec.return_value = [
-                    {"file_path": "/mem/projects/kmd-adr.md", "section_id": "root",
+                    {"file_path": "/mem/projects/other-project-adr.md", "section_id": "root",
                      "content": "ADR-052", "score": 0.86, "raw_score": 0.86},
                     {"file_path": "/mem/projects/palinode-adr.md", "section_id": "root",
                      "content": "ADR-004", "score": 0.85, "raw_score": 0.85},
@@ -128,13 +128,13 @@ def test_search_vector_context_boost():
                     {"file_path": "/mem/projects/palinode-adr.md", "category": "projects", "last_seen": "2026-04-12"}
                 ]
 
-                # Without context: kmd first (higher raw cosine -> higher RRF rank)
+                # Without context: other-project first (higher raw cosine -> higher RRF rank)
                 results_no_ctx = store.search_hybrid(
                     "ADR-004", query_embedding=[0.0]*1024, top_k=2, threshold=0.0,
                     context_entities=None, use_fts=False,
                 )
                 assert len(results_no_ctx) == 2
-                assert "kmd" in results_no_ctx[0]["file_path"]
+                assert "other-project" in results_no_ctx[0]["file_path"]
 
                 # With context: palinode should be boosted to first
                 results_ctx = store.search_hybrid(

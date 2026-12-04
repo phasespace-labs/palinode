@@ -197,7 +197,7 @@ The three `ServerAlive*` / `TCPKeepAlive` options keep the SSH session alive acr
 | `palinode_rollback` | Revert a memory file to a previous version |
 | `palinode_push` | Push memory changes to remote git |
 | `palinode_lint` | Scan for orphaned files, contradictions, stale content |
-| `palinode_review` | Advisory project-memory review: composes health signals, proposes corrective ops (read-only) |
+| `palinode_review` | Advisory project-memory review: composes health signals, proposes corrective ops (read-only). `core: true` reviews the core set: one proposed op per core memory |
 | `palinode_corrections` | List correction candidates mined from harness transcripts — proposals only, nothing applied |
 | `palinode_correction_preview` | Show what correcting or retiring one memory would change — reads only, returns the revision `apply` requires back |
 | `palinode_correction_apply` | Apply a previewed correction; needs `confirm` and the preview's revision, refuses a stale or ambiguous target |
@@ -212,6 +212,7 @@ The three `ServerAlive*` / `TCPKeepAlive` options keep the SSH session alive acr
 | `palinode_forget_withdraw` | Take a forget request back — restore what it archived, un-strike what it retracted |
 | `palinode_archive_expired` | Archive ephemeral memories whose TTL has expired |
 | `palinode_session_end` | Capture session outcomes to daily notes |
+| `palinode_project_init` | Create a project's record (`projects/<slug>.md`) and the status file consolidation compacts into; leaves an existing file untouched |
 | `palinode_dedup_suggest` | Pre-write check: existing files semantically near a draft (Obsidian wiki contract) |
 | `palinode_orphan_repair` | Given a broken `[[wikilink]]`, return semantically near candidate targets |
 | `palinode_cluster_neighbors` | Given a file path, return semantically related files NOT already wikilinked to or from it |

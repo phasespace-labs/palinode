@@ -52,19 +52,34 @@ def _target_for(projects_dir: Path, project_id: str) -> Path | None:
     """The document a compaction of *project_id* would write into.
 
     Mirrors ``runner._target_file_for`` — status layer first, project file as
-    fallback, ``None`` when neither exists. Reimplemented here rather than
-    imported because importing the runner pulls in the store and the embedder
-    (about a second) for two ``exists`` calls; ``tests/
+    fallback unless it is a project record, ``None`` otherwise. Reimplemented
+    here rather than imported because importing the runner pulls in the store
+    and the embedder (about a second) for two ``exists`` calls; ``tests/
     test_doctor_consolidation_targets.py`` asserts the two agree so the
-    duplication cannot drift unnoticed.
+    duplication cannot drift unnoticed. (The capture-controls exclusions the
+    runner also applies are not mirrored: they say nothing about whether a
+    document is tagged.)
     """
     status_file = projects_dir / f"{project_id}-status.md"
     if status_file.is_file():
         return status_file
     project_file = projects_dir / f"{project_id}.md"
-    if project_file.is_file():
+    if project_file.is_file() and not _is_record(project_file):
         return project_file
     return None
+
+
+def _is_record(path: Path) -> bool:
+    """Whether *path* is a project record, which consolidation never compacts into."""
+    from palinode.core.parser import parse_frontmatter
+    from palinode.core.project_record import is_project_record
+
+    try:
+        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.debug("consolidation_targets_tagged: could not read %s: %r", path, exc)
+        return False
+    return is_project_record(meta)
 
 
 def _recent_daily_targets(memory_dir: Path, projects_dir: Path, lookback_days: int) -> list[Path]:

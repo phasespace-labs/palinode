@@ -490,6 +490,7 @@ def test_lint_text_represents_every_lint_result_key(tmp_path, monkeypatch):
         "oversized_core": "All core memories are gist-sized",
         "entity_aliases": "No entity-alias candidates",
         "core_count": "No core files found",
+        "core_authority": "No core files found",
     }
 
     assert set(data) == set(output_markers)

@@ -731,6 +731,7 @@ from palinode.api.routers.git_history import router as _git_history_router  # no
 from palinode.api.routers.health import router as _health_router  # noqa: E402
 from palinode.api.routers.maintenance import router as _maintenance_router  # noqa: E402
 from palinode.api.routers.memory import router as _memory_router  # noqa: E402
+from palinode.api.routers.project import router as _project_router  # noqa: E402
 from palinode.api.routers.resolve import router as _resolve_router  # noqa: E402
 from palinode.api.routers.search import router as _search_router  # noqa: E402
 from palinode.api.routers.session import router as _session_router  # noqa: E402
@@ -749,6 +750,7 @@ app.include_router(_context_router)
 app.include_router(_explain_router)
 app.include_router(_aliases_router)
 app.include_router(_handoff_router)
+app.include_router(_project_router)
 
 # ── Local read-only provenance UI (Phase 0) ─────────────────────────────────
 # Server-rendered HTML under /ui — no new service, loopback-only, read-only.

@@ -499,6 +499,33 @@ def test_daily_minimal_fills_id_and_category_but_withholds_type(memory_dir):
     assert "type" not in _meta(path)
 
 
+@pytest.mark.parametrize("rel_path, content", [
+    ("projects/p-history.md", "---\ncategory: history\nstatus: archived\n---\n\n# History\n"),
+    ("projects/p-status.md", "---\nid: projects-p-status\n---\n\n# p status\n"),
+    ("projects/p-log.md", "---\nlayer: status\n---\n\n# p status\n"),
+    ("decisions/d-history.md", "---\ncategory: history\n---\n\n# History\n"),
+])
+def test_status_and_history_layers_get_no_type(memory_dir, rel_path, content):
+    """Typed by their directory they would read as snapshots / decisions."""
+    path = _write(memory_dir, rel_path, content)
+
+    result = run_backfill(apply=True)
+
+    entry = _plans_by_path(result)[rel_path]
+    assert "type" not in {f["field"] for f in entry["fills"]}
+    withheld = {w["field"]: w["reason"] for w in entry["withheld"]}
+    assert "a status/history layer is a log, not a memory" in withheld["type"]
+    assert "type" not in _meta(path)
+
+
+def test_a_plain_project_file_still_gets_its_type(memory_dir):
+    _write(memory_dir, "projects/p.md", "---\nid: projects-p\n---\n\n# p\n")
+
+    entry = _plans_by_path(run_backfill())["projects/p.md"]
+
+    assert ("type", "ProjectSnapshot") in {(f["field"], f["value"]) for f in entry["fills"]}
+
+
 def test_daily_created_at_comes_from_the_filename_date(memory_dir):
     """In ``daily/`` the filename IS the note's subject date, by construction."""
     _write(memory_dir, "daily/2026-04-19.md", "Notes\n")

@@ -49,7 +49,10 @@ from urllib.parse import urlsplit
 
 from palinode.core.agent_directed import withhold_agent_directed
 from palinode.core.config import config
+from palinode.core.core_review import latest_report_pointer
 from palinode.core.expiry import core_has_expired
+from palinode.core.layer_logs import is_layer_log
+from palinode.core.project_record import is_project_record
 from palinode.core.lifecycle import Eligibility, eligibility, order_key
 from palinode.core.packing import (
     KIND_ASSERTION,
@@ -421,6 +424,22 @@ def _digest_heading(digest: dict[str, Any]) -> str:
     return "## Session context (no project resolved — core memories only)"
 
 
+#: The heading of the digest's one-line pointer to the newest core review.
+CORE_REVIEW_LABEL = "Core review"
+
+
+def _core_review_lines(digest: dict[str, Any]) -> list[str]:
+    """The core review pointer as rendered: a heading and one line, or nothing.
+
+    Scaffolding, not a packed row: it is one bounded line, reserved like the
+    heading, so the budget can never drop it in favour of a memory row.
+    """
+    row = digest.get("core_review")
+    if not row:
+        return []
+    return [f"### {CORE_REVIEW_LABEL}", _digest_line(row)]
+
+
 def _scaffold_cost(digest: dict[str, Any]) -> tuple[int, int]:
     """Chars and estimated tokens the rendering spends outside the rows.
 
@@ -431,6 +450,7 @@ def _scaffold_cost(digest: dict[str, Any]) -> tuple[int, int]:
     """
     scaffold = [_digest_heading(digest)]
     scaffold += [f"### {label}" for key, label, _ in _SECTION_PRIORITIES if digest.get(key)]
+    scaffold += _core_review_lines(digest)
     scaffold += ["", str(digest.get("_palinode_hint", PALINODE_HINT))]
     return (
         sum(len(line) + 1 for line in scaffold),
@@ -629,17 +649,33 @@ def build_context_digest(
         # Select by type only, NOT by a projects/ path OR (as decisions does
         # with decisions/): projects/ is a mixed dir — it also holds the
         # append-only <project>-status.md logs — so a path fallback would
-        # surface non-snapshot files.
+        # surface non-snapshot files. Type alone is not enough either:
+        # `project init` types its status layer ProjectSnapshot, and nightly
+        # consolidation touches it daily, so it would hold a slot for good.
+        # Status and history logs are ruled out by their own markers.
+        #
+        # A project record (`record_kind: project-record`) is not a snapshot
+        # either. It is the project's living pointer, and session_end
+        # refreshes it after every session, so whenever it isn't core it
+        # would be the newest ProjectSnapshot and take the first slot ahead
+        # of the dated wrap notes this section exists to show.
+        #
+        # A ProjectSnapshot flagged core: true satisfies both filters. It is
+        # rendered once, under Core memories. Core is the stronger
+        # claim, and it is the one section every session-start surface
+        # renders: the Claude Code hook and the OpenClaw plugin show only
+        # core_memories, so a core project record left only in Recent
+        # snapshots never reached its own project's sessions. It is excluded
+        # before the slice, so it doesn't take a dated snapshot's slot.
+        core_files = {m["file"] for m in core[:MAX_CORE_MEMORIES]}
         snapshots = [
-            m for m in scoped if m["meta"].get("type") == "ProjectSnapshot"
+            m for m in scoped
+            if m["meta"].get("type") == "ProjectSnapshot"
+            and not is_layer_log(m["file"], m["meta"])
+            and not is_project_record(m["meta"])
+            and m["file"] not in core_files
         ]
         recent_snapshots = _most_recent_first(snapshots)[:MAX_RECENT_SNAPSHOTS]
-
-    # A ProjectSnapshot flagged core: true satisfies both filters. Its
-    # purpose-built home is the Recent snapshots section (which leads the
-    # digest), so drop it from Core memories rather than render it twice.
-    snapshot_files = {m["file"] for m in recent_snapshots}
-    core = [m for m in core if m["file"] not in snapshot_files]
 
     digest = {
         "project": resolved,
@@ -654,6 +690,12 @@ def build_context_digest(
         # always 0 for a digest with no project on its chain.
         "other_projects_withheld": other_projects,
     }
+    # The newest weekly core review, when it proposes anything: one line
+    # pointing at the report under logs/, which is not memory and so is never
+    # a row above (palinode.core.core_review). Present only when there is one.
+    core_review = latest_report_pointer(config.memory_dir)
+    if core_review is not None:
+        digest["core_review"] = core_review
     # The count bounds above are the selection; the budget is the ceiling on
     # what the selection renders to. Both apply — the packer takes the already
     # bounded rows as its input rather than truncating a second time.
@@ -699,6 +741,7 @@ def format_context_digest(digest: dict[str, Any]) -> str:
             )
         else:
             lines.append("(no memories in scope yet)")
+    lines.extend(_core_review_lines(digest))
     lines.append("")
     lines.append(digest.get("_palinode_hint", PALINODE_HINT))
     return "\n".join(lines)

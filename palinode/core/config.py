@@ -804,10 +804,15 @@ class ContextConfig:
     recall_max_tokens: int = 750
     #: A `core: true` memory is an index entry — a gist and a pointer to the
     #: file that holds the detail. Above this size it is a document wearing a
-    #: core flag, and `palinode lint` says so. 1500 chars (~375 estimated
+    #: core flag: `palinode lint` says so, and a save that sets `core: true`
+    #: on a body this large is refused. 1500 chars (~375 estimated
     #: tokens, roughly a screenful) keeps the whole core set readable in a few
     #: thousand tokens even when every pointer is followed.
     core_gist_max_chars: int = 1500
+    #: A save that sets `core: true` with no `expires_at` is given one this many
+    #: days out, so no core memory acts forever by omission (PROGRAM.md § Core
+    #: Memory Policy). 180 days is one review cycle. ``0`` disables the stamp.
+    core_default_ttl_days: int = 180
 
 @dataclass
 class AutoInjectConfig:

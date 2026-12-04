@@ -505,6 +505,13 @@ READ = OperationSpec(
     ),
 )
 
+_SAVE_SCHEMA_BUDGET_REASON = (
+    "The palinode_save MCP schema is at its size budget "
+    "(tests/test_mcp_schema_size_budget.py), and this flag would breach it. "
+    "Spending that headroom is a decision, not a schema edit, so MCP does not "
+    "advertise it yet; a legacy file is typed from the CLI, REST or the plugin."
+)
+
 #: ``POST /save``. The inclusion rule is the one every write surface shares: a
 #: value is sent when it is not None, so an explicitly-empty ``contradicts: []``
 #: survives as the assertion the caller made; only the free-text strings where
@@ -521,6 +528,10 @@ SAVE = OperationSpec(
         # The file to write, relative to the memory dir, in place of
         # <category>/<slug>.md; refused together with slug.
         Param("path", type="string"),
+        # With path: write `type` into an existing file that has none (a legacy
+        # file). Without it a path save refuses an untyped file, as before.
+        Param("set_type", type="boolean", flag=True,
+              surfaces=("cli", "api", "plugin"), surfaces_reason=_SAVE_SCHEMA_BUDGET_REASON),
         Param("core", type="boolean"),
         Param("entities", type="array"),
         # Sugar on every surface: "foo" becomes entity "project/foo".
@@ -606,9 +617,20 @@ SESSION_END = OperationSpec(
     ),
 )
 
+#: ``POST /project/init``. Creates ``projects/<slug>.md`` (the project record)
+#: and ``projects/<slug>-status.md`` (the layer consolidation compacts into),
+#: leaving either alone if it exists. The slug is validated server-side.
+PROJECT_INIT = OperationSpec(
+    name="project_init",
+    endpoint="/project/init",
+    params=(
+        Param("slug", type="string", required=True),
+    ),
+)
+
 #: Every migrated operation. Anything not listed is still in ``parity.py``'s
 #: ``CanonicalParam`` form.
-SPECS: tuple[OperationSpec, ...] = (SEARCH, LIST, READ, SAVE, SESSION_END)
+SPECS: tuple[OperationSpec, ...] = (SEARCH, LIST, READ, SAVE, SESSION_END, PROJECT_INIT)
 
 
 

@@ -257,15 +257,17 @@ class ReviewRequest(BaseModel):
     #: Project slug (``"palinode"``) or typed ref (``"project/palinode"``).
     #: When omitted, the whole store is reviewed.
     project: str | None = None
+    #: Review the ``core: true`` memories instead: one proposed op per memory.
+    core: bool = False
 
 
 @router.post("/review")
 def review_api(req: ReviewRequest) -> dict[str, Any]:
     """Advisory project-memory review: composes the deterministic lint
-    signals scoped to a project and proposes corrective ops. Read-only — applies
-    nothing."""
+    signals scoped to a project and proposes corrective ops. ``core`` reviews
+    the core set instead. Read-only — applies nothing."""
     from palinode.core.review import run_review
-    return run_review(project=req.project)
+    return run_review(project=req.project, core=req.core)
 
 
 class CorrectionsRequest(BaseModel):

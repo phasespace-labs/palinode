@@ -78,6 +78,7 @@ from palinode.core.operations import (
     schema_properties,
 )
 from palinode.core.operations import LIST as LIST_SPEC
+from palinode.core.operations import PROJECT_INIT as PROJECT_INIT_SPEC
 from palinode.core.operations import READ as READ_SPEC
 from palinode.core.operations import SAVE as SAVE_SPEC
 from palinode.core.operations import SEARCH as SEARCH_SPEC
@@ -120,6 +121,9 @@ _INSTRUCTIONS_CLOSING = (
     "`include_other_projects`, and they are context only, never this project's "
     "decisions. Don't opt in to find a value this project's memory lacks; ask "
     "the user instead. "
+    "Set `core` on palinode_save only for one of three kinds: who the user is "
+    "and how to work with them; an active project, as a gist plus a pointer; "
+    "a standing rule that changes agent behaviour. "
     "Explicit palinode_save and palinode_session_end calls are "
     "content-bearing writes, separate from opt-in client hooks and background "
     "auto-summary enrichment. At a user-requested wrap-up, or when new durable "
@@ -546,6 +550,7 @@ DISPATCH_ERROR_PREFIXES: tuple[str, ...] = (
     "Search failed",
     "Save failed",
     "Session-end failed",
+    "Project init failed",
     "Doctor failed",
     "Doctor (deep) failed",
     "Lint failed",
@@ -731,8 +736,10 @@ def _save_input_properties() -> dict[str, Any]:
         "type": {"description": "Memory type. Required unless `ps=true` is given."},
         "slug": {"description": "Optional URL-safe filename slug (auto-generated if omitted)"},
         # `path` is described in the tool description: the schema is at its budget.
+        # The three-kinds rule for `core` is in the server instructions: this
+        # schema is at its budget (tests/test_mcp_schema_size_budget.py).
         "core": {
-            "description": "If true, this memory is always injected at session start (core memory).",
+            "description": "Injected at each session start; only the 3 kinds in the server instructions.",
         },
         "entities": {"description": "Related entity refs e.g. ['person/alice', 'project/alpha']"},
         "project": {
@@ -800,7 +807,7 @@ def _save_input_properties() -> dict[str, Any]:
                 "anchor_id": "Optional pointer within a large source.",
             },
         },
-    })
+    }, surface="mcp")
     ps = {
         "type": "boolean",
         "description": (
@@ -2096,6 +2103,33 @@ def _all_tools() -> list[types.Tool]:
             ),
         ),
         types.Tool(
+            name="palinode_project_init",
+            description=(
+                "Create a project's record and its status file: projects/<slug>.md says what the "
+                "project is, where it lives and where its current state is; "
+                "projects/<slug>-status.md is what session-end appends to and nightly "
+                "consolidation compacts into. An existing file is left untouched and reported "
+                "as existing, so a second call does nothing, except a status file left with no "
+                "live fact, which gets a fresh seed line and is reported as reseeded. Neither "
+                "file is marked core."
+            ),
+            # ADR-022: properties come from the project-init spec.
+            inputSchema={
+                "type": "object",
+                "properties": schema_properties(PROJECT_INIT_SPEC, {
+                    "slug": {"description": (
+                        "Project slug: lowercase letters, digits and single hyphens "
+                        "(e.g. 'my-app')."
+                    )},
+                }),
+                "required": required_params(PROJECT_INIT_SPEC, "mcp"),
+            },
+            annotations=types.ToolAnnotations(
+                title="Create Project Record",
+                readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+            ),
+        ),
+        types.Tool(
             name="palinode_lint",
             description=(
                 "Scan memory for health issues: orphaned files, stale active files (>90 days), "
@@ -2135,6 +2169,10 @@ def _all_tools() -> list[types.Tool]:
                     "project": {
                         "type": "string",
                         "description": "Project slug (e.g. 'palinode') or typed ref ('project/palinode'). Omit to review the whole store.",
+                    },
+                    "core": {
+                        "type": "boolean",
+                        "description": "Review the core: true memories instead: one proposed op per memory (KEEP/DEMOTE/SET_EXPIRY/TRIM_TO_GIST/SUPERSEDE).",
                     },
                 },
             },
@@ -2990,6 +3028,12 @@ async def _tool_save(arguments: dict[str, Any]) -> list[types.TextContent]:
         confirmation += f" [lexical retrieval: {state}]"
     if warnings:
         confirmation += f" [warnings: {'; '.join(warnings)}]"
+    if data.get("core_expires_at_stamped"):
+        # Core admission: the server gave this core memory an expiry the caller did not.
+        confirmation += (
+            f" [core: expires_at stamped {data['core_expires_at_stamped']}; "
+            "set metadata.expires_at to choose another]"
+        )
     retained = render_retained_copies(
         (data.get("forget") or {}).get("retained_copies")
     )
@@ -3736,12 +3780,25 @@ async def _tool_lint(arguments: dict[str, Any]) -> list[types.TextContent]:
     return _text(json.dumps(resp.json(), indent=2))
 
 
+# ── project init ─────────────────────────────────────────────
+@_handles("palinode_project_init")
+async def _tool_project_init(arguments: dict[str, Any]) -> list[types.TextContent]:
+    body = build_payload(PROJECT_INIT_SPEC.params, arguments)
+    # The record goes through the save path, embedding included: save's budget.
+    resp = await _post(PROJECT_INIT_SPEC.endpoint, json=body, timeout=_SAVE_TIMEOUT)
+    if resp.status_code != 200:
+        return _text(f"Project init failed: {resp.text}")
+    return _text(json.dumps(resp.json(), indent=2))
+
+
 # ── review ───────────────────────────────────────────────────
 @_handles("palinode_review")
 async def _tool_review(arguments: dict[str, Any]) -> list[types.TextContent]:
     body: dict[str, Any] = {}
     if arguments.get("project"):
         body["project"] = arguments["project"]
+    if arguments.get("core"):
+        body["core"] = True
     resp = await _post("/review", json=body, timeout=120.0)
     if resp.status_code != 200:
         return _text(f"Review failed: {resp.text}")

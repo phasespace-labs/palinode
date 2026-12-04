@@ -56,6 +56,9 @@ TOOL_SMOKE_ARGS: dict[str, tuple[dict, bool]] = {
     "palinode_save":              ({"content": "smoke save body", "type": "Insight",
                                     "slug": "smoke-loop-save"}, False),
     "palinode_session_end":       ({"summary": "smoke session end"}, False),
+    # Creates the record and status file on the first call; reports both as
+    # existing after that. Both are successes.
+    "palinode_project_init":      ({"slug": "smoke-project"}, False),
 
     # Git-aware tools — config.git.auto_commit=False, so endpoints
     # gracefully return "No history found." / "No blame data." (not error)

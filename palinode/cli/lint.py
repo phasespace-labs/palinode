@@ -352,6 +352,12 @@ def lint(fmt, deep_contradictions, max_llm_calls, similarity_threshold, propose,
         console.print(f"[green]Core Files: {core_count}[/green]")
     else:
         console.print("[dim]No core files found[/dim]")
+    # Who licensed each core memory: shown, never enforced.
+    for item in data.get("core_authority", []):
+        console.print(
+            f"  - {item['file']}: authority {item.get('authority') or '— none recorded'}",
+            markup=False,
+        )
 
     console.print("")
 

@@ -1,6 +1,7 @@
 """Claude Code's hook spec: the settings cascade (ADR-023)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from palinode.hooks.spec import Command, ConfigFile, HarnessSpec, Layout, Registration
@@ -8,6 +9,7 @@ from palinode.hooks.spec import Command, ConfigFile, HarnessSpec, Layout, Regist
 HOOKS_DIR = ".claude/hooks"
 QUOTED_PROJECT_DIR = '"${CLAUDE_PROJECT_DIR}"'
 CHANGE_QUOTED = "quoted ${CLAUDE_PROJECT_DIR}"
+CHANGE_USER_FORM = "wrote the user form ~/.claude/hooks/ in place of ${CLAUDE_PROJECT_DIR}"
 
 REGISTRATIONS = (
     Registration("SessionStart", "palinode-session-start.sh", 20, since="0.9.3"),
@@ -44,7 +46,21 @@ def _commands(reg: Registration, project_dir: Path) -> tuple[Command, ...]:
     )
 
 
+def claude_config_home(home: Path) -> Path:
+    """Claude Code's user config directory: ``$CLAUDE_CONFIG_DIR``, else ``~/.claude``."""
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(configured).expanduser() if configured else home / ".claude"
+
+
+def user_settings(home: Path) -> Path:
+    """The user settings file Claude Code reads: ``settings.json`` in :func:`claude_config_home`."""
+    return claude_config_home(home) / "settings.json"
+
+
 def _home_dir(home: Path, project_dir: Path) -> Path:
+    # Not under claude_config_home: the user form names the scripts as
+    # ~/.claude/hooks/<script>, which the shell expands to this directory with
+    # or without CLAUDE_CONFIG_DIR, so one copy serves every profile.
     return home / ".claude" / "hooks"
 
 
@@ -59,7 +75,12 @@ CLAUDE = HarnessSpec(
     layout=Layout("nested"),
     config_files=(
         # A registration added at user level uses the documented ~/ form.
-        ConfigFile("user", lambda h, p: h / ".claude" / "settings.json", _home_dir, render_form=1),
+        # Run from the home directory, init before 0.26 wrote the project form
+        # here, which runs each project's copy of the script, usually absent:
+        # in this file both project forms are rewritten to the ~/ form.
+        ConfigFile("user", lambda h, p: user_settings(h), _home_dir, render_form=1,
+                   default_path=lambda h, p: h / ".claude" / "settings.json",
+                   retired_forms=(0, 2), retired_change=CHANGE_USER_FORM),
         ConfigFile("project", lambda h, p: p / ".claude" / "settings.json", _project_dir,
                    render_form=0, init_writes=True),
         ConfigFile("project_local", lambda h, p: p / ".claude" / "settings.local.json", _project_dir,

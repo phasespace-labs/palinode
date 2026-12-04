@@ -364,10 +364,12 @@ def test_scoped_filter_applies_to_snapshot_section(scoped_memory_dir, tmp_path):
     assert files == {"projects/ours-snap.md"}
 
 
-def test_core_snapshot_not_duplicated_across_sections(scoped_memory_dir, tmp_path):
-    # A ProjectSnapshot flagged core: true satisfies both the core-memory and
-    # the snapshot filters. It must render once, under its purpose-built
-    # Recent snapshots section, not on two lines of the resume digest.
+def test_core_snapshot_renders_once_under_core(scoped_memory_dir, tmp_path):
+    # A ProjectSnapshot flagged core: true satisfies both the
+    # core-memory and the snapshot filters. It renders once, under Core
+    # memories, the section every session-start surface renders. Before the
+    # fix it went to Recent snapshots only, which the Claude Code hook never
+    # shows, so a project's own record vanished from its own sessions.
     os.makedirs(os.path.join(tmp_path, "projects"))
     with open(os.path.join(tmp_path, "projects", "core-snap.md"), "w") as f:
         f.write(
@@ -377,8 +379,31 @@ def test_core_snapshot_not_duplicated_across_sections(scoped_memory_dir, tmp_pat
     res = client.post("/context/prime", json={"cwd": "/w/palinode"})
     snap_files = {r["file"] for r in res.json()["recent_snapshots"]}
     core_files = {r["file"] for r in res.json()["core_memories"]}
-    assert "projects/core-snap.md" in snap_files
-    assert "projects/core-snap.md" not in core_files
+    assert "projects/core-snap.md" in core_files
+    assert "projects/core-snap.md" not in snap_files
+
+
+def test_core_snapshot_does_not_take_a_dated_snapshot_slot(scoped_memory_dir, tmp_path):
+    # The core record is excluded before Recent snapshots is sliced, so a
+    # full set of dated wrap notes still fills that section.
+    from palinode.core.context_prime import MAX_RECENT_SNAPSHOTS
+
+    os.makedirs(os.path.join(tmp_path, "projects"))
+    (tmp_path / "projects" / "record.md").write_text(
+        "---\ntitle: Record\ntype: ProjectSnapshot\ncore: true\n"
+        "last_updated: '2026-11-27T00:00:00+00:00'\n"
+        "entities:\n- project/palinode\n---\nbody"
+    )
+    for i in range(MAX_RECENT_SNAPSHOTS):
+        (tmp_path / "projects" / f"wrap-{i}.md").write_text(
+            f"---\ntitle: Wrap {i}\ntype: ProjectSnapshot\n"
+            f"last_updated: '2026-11-2{i}T00:00:00+00:00'\n"
+            "entities:\n- project/palinode\n---\nbody"
+        )
+    res = client.post("/context/prime", json={"cwd": "/w/palinode"})
+    snap_files = {r["file"] for r in res.json()["recent_snapshots"]}
+    assert snap_files == {f"projects/wrap-{i}.md" for i in range(MAX_RECENT_SNAPSHOTS)}
+    assert "projects/record.md" in _core_files(res)
 
 
 # ── surface promotion: scoped selection on the MCP + CLI surfaces (slice 5) ──
@@ -431,3 +456,27 @@ def test_cli_prime_is_scoped(scoped_memory_dir):
     assert "decisions/ours.md" in result.output  # on-chain
     assert "decisions/legacy.md" in result.output  # unscoped
     assert "decisions/theirs.md" not in result.output  # off-chain, dropped
+
+
+def test_non_core_project_record_is_not_a_recent_snapshot(scoped_memory_dir, tmp_path):
+    # A project record is the project's living pointer, refreshed by every
+    # session_end. Without core it would otherwise be the newest
+    # ProjectSnapshot and push a dated wrap note out of Recent snapshots.
+    from palinode.core.context_prime import MAX_RECENT_SNAPSHOTS
+
+    os.makedirs(os.path.join(tmp_path, "projects"))
+    (tmp_path / "projects" / "palinode.md").write_text(
+        "---\ntitle: Record\ntype: ProjectSnapshot\nrecord_kind: project-record\n"
+        "update_policy: replace\nlast_updated: '2026-11-29T00:00:00+00:00'\n"
+        "entities:\n- project/palinode\n---\nbody"
+    )
+    for i in range(MAX_RECENT_SNAPSHOTS):
+        (tmp_path / "projects" / f"wrap-{i}.md").write_text(
+            f"---\ntitle: Wrap {i}\ntype: ProjectSnapshot\n"
+            f"last_updated: '2026-11-2{i}T00:00:00+00:00'\n"
+            "entities:\n- project/palinode\n---\nbody"
+        )
+    res = client.post("/context/prime", json={"cwd": "/w/palinode"})
+    snap_files = {r["file"] for r in res.json()["recent_snapshots"]}
+    assert snap_files == {f"projects/wrap-{i}.md" for i in range(MAX_RECENT_SNAPSHOTS)}
+    assert "projects/palinode.md" not in _core_files(res)

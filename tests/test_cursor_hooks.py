@@ -61,7 +61,7 @@ IN=$(cat)
 jq -n --arg ctx "$IN" '{hookSpecificOutput: {hookEventName: "X", additionalContext: $ctx}}'
 """
 
-#: A user-level entry like the one Orca keeps in ~/.cursor/hooks.json; init
+#: A user-level entry like one a wrapper keeps in ~/.cursor/hooks.json; init
 #: must leave entries like it exactly as they were.
 OTHER_ENTRY = {"command": "/bin/sh -c 'echo {\"continue\":true}'", "timeout": 10}
 

@@ -13,6 +13,7 @@ from typing import MutableSet
 from palinode.core.config import config
 from palinode.core import parser, git_tools
 from palinode.core.hashing import stable_md5_hexdigest
+from palinode.core.lifecycle import is_retired_fact_text
 from palinode.core.path_guard import resolve_memory_path, to_rel_path
 from palinode.consolidation.status_doc import fact_ids as document_fact_ids
 
@@ -116,7 +117,26 @@ def count_body_facts(file_path: str) -> tuple[int, int]:
     except OSError:
         return 0, 0
     _, body = parser.split_frontmatter(content)
-    return len(_BULLET_RE.findall(body)), len(FACT_LINE_RE.findall(body))
+    return count_text_facts(body)
+
+
+def count_text_facts(text: str) -> tuple[int, int]:
+    """``(bullets, tagged_bullets)`` in *text*, a body or a piece of one."""
+    return len(_BULLET_RE.findall(text)), len(FACT_LINE_RE.findall(text))
+
+
+def live_fact_count(body: str) -> int:
+    """How many fact lines in *body* are current: tagged, and not a retired tombstone.
+
+    A ``~~struck~~ [superseded …]`` / ``[RETRACTED …]`` line keeps its marker,
+    so the runner still harvests it, but as history (``RETIRED_FACTS``), not as
+    a claim the document currently makes. Pass a body, not a whole file: a
+    frontmatter list entry is YAML, not a fact.
+    """
+    return sum(
+        1 for match in FACT_LINE_RE.finditer(body)
+        if not is_retired_fact_text(match.group(1))
+    )
 
 
 def add_fact_ids_to_file(file_path: str) -> int:

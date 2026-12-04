@@ -141,8 +141,8 @@ def _no_keepalive_clients(harness_mod) -> None:
     def create(base_url, api_key_env, api_key_file):
         api_key = harness_mod.load_api_key(api_key_env, api_key_file)
         http_client = httpx.AsyncClient(limits=httpx.Limits(max_keepalive_connections=0, max_connections=64))
-        # Retries with the SDK's capped backoff (~8 s) must outlast a reader eviction: the
-        # KMD nightly holds the GPU ~6 min and the reader reloads in ~2 (LME2_READER_MAX_RETRIES).
+        # Retries with the SDK's capped backoff (~8 s) must outlast a reader eviction, such as
+        # another job taking the GPU for several minutes (LME2_READER_MAX_RETRIES).
         retries = int(os.environ.get("LME2_READER_MAX_RETRIES", "6"))
         if base_url:
             return AsyncOpenAI(base_url=base_url, api_key=api_key or "EMPTY",

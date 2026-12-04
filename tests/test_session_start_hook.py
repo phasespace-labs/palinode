@@ -70,12 +70,13 @@ exit 0
 
 
 def _run_hook(tmp_path, *, env=None, source="startup", session_id="s1",
-              core_list=_CORE_LIST):
+              core_list=_CORE_LIST, prime_extra=None):
     stub_dir = tmp_path / "stub"
-    stub_dir.mkdir()
+    stub_dir.mkdir(parents=True)
     (stub_dir / "curl").write_text(_STUB_CURL)
     (stub_dir / "curl").chmod(0o755)
     prime = {} if core_list is None else {"core_memories": core_list}
+    prime.update(prime_extra or {})
     (stub_dir / "prime-response.json").write_text(json.dumps(prime))
 
     payload = json.dumps({
@@ -133,6 +134,38 @@ def test_injects_core_digest(tmp_path):
     assert "- [projects/palinode-status.md] palinode-status\n" in ctx
     assert ("- [insights/embed-timeouts.md] embed-timeouts — Cold Ollama needs 90s embed"
             " timeouts. [⚠ contradicts: insights/embed-fast.md | epistemic: observation]") in ctx
+
+
+_CORE_REVIEW = {
+    "file": "logs/core-review-2026-11-29.md",
+    "summary": "3 of 5 core memories have a proposed action (3 demote). "
+               "Advisory, nothing applied; palinode_read it to act.",
+}
+
+
+def test_injects_the_core_review_pointer_above_the_core_list(tmp_path):
+    proc, _ = _run_hook(tmp_path, prime_extra={"core_review": _CORE_REVIEW})
+    ctx = _context_of(proc)
+    line = f"- [{_CORE_REVIEW['file']}] {_CORE_REVIEW['summary']}"
+    assert f"Core review (advisory):\n{line}" in ctx
+    assert ctx.index(line) < ctx.index("Core memories:")
+
+
+def test_the_core_review_pointer_survives_the_size_cap(tmp_path):
+    full, _ = _run_hook(tmp_path / "full", prime_extra={"core_review": _CORE_REVIEW})
+    cap = _context_of(full).index("Core memories:") + len("Core memories:")
+    proc, _ = _run_hook(tmp_path / "capped", prime_extra={"core_review": _CORE_REVIEW},
+                        env={"PALINODE_HOOK_INJECT_MAX_CHARS": str(cap)})
+    ctx = _context_of(proc)
+    assert _CORE_REVIEW["summary"] in ctx
+    assert "adopt-rrf" not in ctx
+
+
+def test_the_core_review_pointer_is_injected_with_no_core_memories(tmp_path):
+    proc, _ = _run_hook(tmp_path, core_list=[], prime_extra={"core_review": _CORE_REVIEW})
+    ctx = _context_of(proc)
+    assert _CORE_REVIEW["file"] in ctx
+    assert "Core memories:" not in ctx
 
 
 def test_injects_only_the_scoped_digest_never_the_unscoped_list(tmp_path):

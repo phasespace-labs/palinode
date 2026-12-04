@@ -200,6 +200,18 @@ def _isolate_codex_home(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_claude_config_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never read the developer's real Claude Code profile.
+
+    Hook discovery and ``palinode init --hook`` take Claude Code's user
+    settings from ``$CLAUDE_CONFIG_DIR`` before ``~/.claude``, and a session
+    launched by a wrapper may export it. A test that covers it
+    sets it itself.
+    """
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _warm_embed_gate(monkeypatch):
     from palinode.indexer import reconcile as reconcile_mod
 

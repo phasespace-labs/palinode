@@ -40,6 +40,12 @@ import yaml
 
 from palinode.core import git_tools, store
 from palinode.core.config import config
+from palinode.core.core_admission import (
+    default_core_expiry,
+    gist_overage,
+    inadmissible_kind,
+    is_core_flag,
+)
 from palinode.core.defaults import SAVE_SOURCE_API_DEFAULT
 from palinode.core.envelope import envelope_complaint
 from palinode.core.memory_write import (
@@ -435,6 +441,58 @@ def _disambiguate_derived_slug(
     return candidate_slug, os.path.join(directory, f"{candidate_slug}.md")
 
 
+# ── Core admission ──────────────────────────────────────────────────────────
+#
+# A `core: true` memory is injected into every session start, so admitting one
+# is the one save that spends every later session's context. These rules are
+# enforced here, in the save path every surface shares, rather than left to
+# the consolidation prompt, which an agent saving through MCP never sees.
+
+_CORE_DEMOTE_HINT = "Pass core=false to save it as a regular memory."
+
+
+def _refuse_inadmissible_core(
+    frontmatter_dict: dict[str, Any], *, rel_ref: str, body: str,
+) -> None:
+    """Raise :class:`SaveValidationError` when this core save may not be admitted.
+
+    The rules are :mod:`palinode.core.core_admission`'s, shared with the core
+    review, so a memory refused here is one the review proposes to demote.
+    """
+    from palinode.core.lint import CORE_GIST_REMEDIATION
+
+    reason = inadmissible_kind(frontmatter_dict, rel_ref=rel_ref)
+    if reason:
+        raise SaveValidationError(
+            f"core refused for {rel_ref}: {reason}. {_CORE_DEMOTE_HINT}"
+        )
+
+    over = gist_overage(body)
+    if over is not None:
+        chars, limit = over
+        raise SaveValidationError(
+            f"core refused for {rel_ref}: the body is {chars} chars, over "
+            f"context.core_gist_max_chars ({limit}). {CORE_GIST_REMEDIATION}. "
+            f"Nothing was written. {_CORE_DEMOTE_HINT}"
+        )
+
+
+def _stamp_core_expiry(frontmatter_dict: dict[str, Any], *, now_iso: str) -> str | None:
+    """Give a core memory with no ``expires_at`` one; return it, or ``None``.
+
+    ``context.core_default_ttl_days`` out from this save
+    (:func:`palinode.core.core_admission.default_core_expiry`). ``0`` disables
+    the stamp.
+    """
+    if frontmatter_dict.get("expires_at"):
+        return None
+    stamped = default_core_expiry(datetime.fromisoformat(now_iso))
+    if stamped is None:
+        return None
+    frontmatter_dict["expires_at"] = stamped
+    return stamped
+
+
 def save_memory(
     *,
     content: str,
@@ -458,6 +516,7 @@ def save_memory(
     sync: bool = False,
     push: bool | None = None,
     path: str | None = None,
+    set_type: bool = False,
 ) -> dict[str, Any]:
     """Create a typed memory file, commit it to git, and index it inline.
 
@@ -475,7 +534,9 @@ def save_memory(
         metadata: Free-form frontmatter merged verbatim, minus the fields that
             are resolved and validated on their own (``update_policy``,
             ``epistemic``, ``contradicts``, ``backed_by``, ``claims``).
-        core: Marks the memory for core injection.
+        core: Marks the memory for core injection. A save that sets it (or
+            carries it forward) must pass core admission: see
+            ``_refuse_inadmissible_core`` and ``_stamp_core_expiry``.
         source: Resolved source attribution. Falls back to
             :func:`default_source` when None.
         confidence: Optional 0..1 confidence score.
@@ -514,6 +575,10 @@ def save_memory(
             Refused alongside ``slug``, and unless it is relative, ends in
             ``.md``, holds no NUL, ``:`` or ``..``, lies outside every
             ``skip_dirs.is_skipped_path`` folder, and meets no symbolic link below the memory dir.
+        set_type: Opt in to writing ``type`` into an existing file that has
+            none, a legacy file from before types. Only with ``path``. A file
+            that already has a type keeps it (a path save never changes one),
+            and a daily note is never typed: it is session-end's log.
 
     Returns:
         A dict carrying ``file_path``, ``rel_path`` (and ``path``, the same
@@ -524,13 +589,14 @@ def save_memory(
         (``indexed``/``embedded``/``indexed_vec``/``indexed_fts``), and
         ``git_committed`` — plus ``git_error`` (why the auto-commit did not
         land: not a repo, missing identity, lock held), ``index_error``,
-        ``description_pending``, ``summary_pending``, ``write_time_check`` and
-        ``forget`` when they apply.
+        ``description_pending``, ``summary_pending``, ``core_expires_at_stamped``,
+        ``write_time_check`` and ``forget`` when they apply.
 
     Raises:
         SaveValidationError: any input rejection — malformed envelope, unknown
             ``update_policy``/``status``/``visibility``/``epistemic``, a failed
-            security scan, bad TTL, or a malformed source/link/claim anchor.
+            security scan, bad TTL, a malformed source/link/claim anchor, or a
+            core save that core admission refuses.
     """
     # Fail loud BEFORE any write: an envelope indexed as memory is silent
     # corruption. No fallback file is needed on this path the way session-end
@@ -565,6 +631,10 @@ def save_memory(
         save_path = _parse_save_path(path)
         # The file's stem stands in for the slug; a path is chosen, never derived.
         slug = save_path.rsplit("/", 1)[-1].removesuffix(".md")
+    if set_type and save_path is None:
+        raise SaveValidationError(
+            "set_type applies only to a path save: give the path of the untyped file"
+        )
 
     if slug and save_path is None:
         # Prevent any potential JSON escape or traversal exploits if user defines slug
@@ -846,11 +916,24 @@ def save_memory(
 
     if save_path is not None and target_existed and _existing_meta.get("type") != type:
         held_type = _existing_meta.get("type")
-        held = f"of type {held_type!r}" if held_type else "with no `type`"
-        raise SaveValidationError(
-            f"path {save_path!r} holds a file {held}; "
-            f"a path save will not change it to type {type!r}"
-        )
+        # `set_type` is the explicit opt-in for the one case the refusal blocks
+        # that a caller can mean: typing a legacy file from before types. A
+        # typed file still never changes type, and a daily note (untyped by
+        # design, not by age) is never typed: retyping it replaced the day's log.
+        is_daily = save_path.split("/", 1)[0].casefold() == "daily"
+        if not (set_type and not held_type and not is_daily):
+            held = f"of type {held_type!r}" if held_type else "with no `type`"
+            hint = ""
+            if set_type and held_type:
+                hint = "; set_type only types a file that has no type"
+            elif set_type:
+                hint = "; set_type never types a daily note"
+            elif not held_type and not is_daily:
+                hint = "; to write the type into this untyped file, opt in with set_type"
+            raise SaveValidationError(
+                f"path {save_path!r} holds a file {held}; "
+                f"a path save will not change it to type {type!r}{hint}"
+            )
 
     # ADR-015 §2.1: `append` is a write semantic, not only a compaction marker.
     # A save declaring `append` against an existing (category, slug) adds to
@@ -1081,6 +1164,16 @@ def save_memory(
         footer_entities = [e for e in frontmatter_dict["entities"] if isinstance(e, str)]
     body_content = _apply_wiki_footer(effective_content, footer_entities)
 
+    # Core admission. Checked on the frontmatter as it will be written,
+    # so a re-save that carries a prior `core: true` forward is checked like one
+    # that sets it, and before the write, so a refusal leaves nothing behind.
+    core_expires_at_stamped: str | None = None
+    if is_core_flag(frontmatter_dict.get("core")):
+        _refuse_inadmissible_core(
+            frontmatter_dict, rel_ref=rel_ref, body=body_content,
+        )
+        core_expires_at_stamped = _stamp_core_expiry(frontmatter_dict, now_iso=_now_iso)
+
     doc = f"---\n{yaml.safe_dump(frontmatter_dict, default_flow_style=False, allow_unicode=True)}---\n\n{body_content}\n"
 
     # Folders are made only once the save has passed every check, so a refusal leaves none behind.
@@ -1240,6 +1333,8 @@ def save_memory(
     # file event. Mirrors the description_pending pattern.
     if summary_pending:
         result["summary_pending"] = True
+    if core_expires_at_stamped:
+        result["core_expires_at_stamped"] = core_expires_at_stamped
 
     # Tier 2a (ADR-004): schedule write-time contradiction check.
     # Always safe to call — returns None immediately if disabled in config.

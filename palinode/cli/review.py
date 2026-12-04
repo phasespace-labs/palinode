@@ -1,6 +1,7 @@
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from palinode.cli._api import HTTPStatusError, RequestError, api_client
 from palinode.cli._format import OutputFormat, emit_json, get_default_format
@@ -10,23 +11,30 @@ console = Console()
 
 @click.command()
 @click.argument("project", required=False)
+@click.option(
+    "--core", is_flag=True, default=False,
+    help="Review the core: true memories instead: one proposed op per memory.",
+)
 @click.option("--format", "fmt", type=click.Choice(["json", "text"]), help="Output format")
-def review(project, fmt):
+def review(project, core, fmt):
     """Advisory project-memory review.
 
     Composes the deterministic health signals scoped to PROJECT (a slug like
     'palinode' or a typed ref 'project/palinode') and proposes corrective ops —
     read-only, applies nothing. Omit PROJECT to review the whole store.
+
+    With --core, reviews every core: true memory wherever it lives and proposes
+    one op per memory (KEEP, DEMOTE, SET_EXPIRY, TRIM_TO_GIST or SUPERSEDE).
     """
     try:
-        data = api_client.review(project)
+        data = api_client.review(project, core=core)
     except HTTPStatusError as e:
         console.print(f"[red]Error: API returned {e.response.status_code}[/red]")
         raise SystemExit(1)
     except RequestError:
         # Fallback to local in-process review if the API is down.
         from palinode.core.review import run_review
-        data = run_review(project=project)
+        data = run_review(project=project, core=core)
 
     output_fmt = OutputFormat(fmt) if fmt else get_default_format()
     if output_fmt == OutputFormat.JSON:
@@ -35,6 +43,9 @@ def review(project, fmt):
 
     scope = data.get("project") or "whole store"
     summary = data.get("summary", {})
+    if data.get("core"):
+        _render_core(data, scope, summary)
+        return
     console.print(f"\n[bold green]Palinode Memory Review[/bold green] — {scope}\n")
     console.print(
         f"[dim]{summary.get('scope_file_count', 0)} memories in scope · "
@@ -60,6 +71,26 @@ def review(project, fmt):
 
     for hint in data.get("hints", []):
         console.print(f"[dim]· {hint}[/dim]")
+
+
+def _render_core(data, scope, summary):
+    console.print(f"\n[bold green]Palinode Core Review[/bold green] — {scope}\n")
+    console.print(
+        f"[dim]{summary.get('scope_file_count', 0)} core memories · "
+        f"{summary.get('proposed_op_count', 0)} with a proposed action "
+        f"(advisory — none applied)[/dim]\n"
+    )
+    if not data.get("access_recorded", True):
+        console.print(f"[dim]Last access not available: {data.get('access_error')}[/dim]\n")
+    for item in data.get("unreadable", []):
+        console.print(f"[red]Unreadable:[/red] {escape(item['file'])} — {escape(item['error'])}")
+    for op in data.get("proposed_ops", []):
+        color = "green" if op["op"] == "KEEP" else "cyan"
+        console.print(
+            f"  [{color}]{op['op']}[/{color}] {escape(op.get('file', ''))}\n"
+            f"    [dim]{escape(op.get('reason', ''))}[/dim]",
+            highlight=False,
+        )
 
 
 def _section(items, title, render):

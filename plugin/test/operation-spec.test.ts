@@ -44,6 +44,7 @@ interface OperationSpec {
 const PLUGIN_TOOL: Record<string, string> = {
   search: "palinode_search",
   save: "palinode_save",
+  project_init: "palinode_project_init",
 };
 
 function loadSpecs(): OperationSpec[] {

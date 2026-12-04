@@ -18,6 +18,8 @@ Design (the periodic project-memory review job):
   - **Project-scoped.** Given a project, findings are filtered to memories tagged
     with the `project/<slug>` entity (read from frontmatter — no index/DB
     dependency). With no project, it reviews the whole store.
+  - **Core review.** ``core=True`` reviews the ``core: true`` set instead, wherever
+    it lives, and proposes one op per memory (:mod:`palinode.core.core_review`).
 """
 from __future__ import annotations
 
@@ -129,12 +131,15 @@ def _propose_ops(findings: dict[str, list[Any]]) -> list[dict[str, Any]]:
     return ops
 
 
-def run_review(project: str | None = None) -> dict[str, Any]:
+def run_review(project: str | None = None, core: bool = False) -> dict[str, Any]:
     """Advisory project-memory review.
 
     Args:
         project: project slug (``"palinode"``) or typed ref (``"project/palinode"``).
             When omitted, reviews the whole store.
+        core: review the ``core: true`` memories instead: one proposed op per
+            memory (KEEP / DEMOTE / SET_EXPIRY / TRIM_TO_GIST / SUPERSEDE). See
+            :func:`palinode.core.core_review.run_core_review` for that shape.
 
     Returns a read-only report:
         ``project``           — the normalized ref reviewed (or None for whole store)
@@ -147,6 +152,9 @@ def run_review(project: str | None = None) -> dict[str, Any]:
         ``hints``             — complementary explicit passes (e.g. dedup_suggest)
     """
     project_ref = _normalize_project_ref(project)
+    if core:
+        from palinode.core.core_review import run_core_review
+        return run_core_review(project=project_ref)
     scope = _scope_files(project_ref)
     lint = run_lint_pass()
 

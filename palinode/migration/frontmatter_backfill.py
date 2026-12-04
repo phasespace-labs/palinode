@@ -93,6 +93,7 @@ import yaml
 
 from palinode.core import git_tools
 from palinode.core.config import config
+from palinode.core.layer_logs import is_layer_log
 from palinode.core.memory_write import _MEMORY_CATEGORY_DIRS, _TYPE_TO_CATEGORY
 from palinode.core.skip_dirs import SKIP_FOR_LINT, is_skipped_path
 
@@ -291,6 +292,14 @@ def _plan_file(rel_path: str, metadata: dict[str, Any]) -> FilePlan:
                     "type",
                     "a daily note is a log, not a memory — it holds N sessions "
                     "and each is already saved as its own typed memory",
+                )
+            )
+        elif is_layer_log(rel_path, metadata):
+            withheld.append(
+                (
+                    "type",
+                    "a status/history layer is a log, not a memory — the "
+                    "directory's type would make it read as one",
                 )
             )
         else:

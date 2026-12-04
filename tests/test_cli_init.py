@@ -17,7 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from palinode.cli import main
-from palinode.cli.init import WRAP_COMMAND_BODY, _slugify
+from palinode.cli.init import WRAP_COMMAND_BODY, WRAP_HEAVY_COMMAND_BODY, _slugify
 from palinode.hooks import script as _hook_script
 HOOK_SCRIPT = _hook_script("palinode-session-end.sh")
 
@@ -54,8 +54,10 @@ def test_wrap_command_is_deterministic():
     assert "decisions" in body
     assert "blockers" in body
     assert "This command is deterministic" in body
-    # Must tell the agent what to say after saving
-    assert "safe to /clear now" in body
+    # Must tell the agent what to say after saving. The old line promised
+    # "safe to /clear now", which nothing documents while work runs.
+    assert "`✓ session saved + pushed.`" in body
+    assert "safe to /clear now" not in body
     # Push must precede session-end
     assert body.find("palinode_push") < body.find("palinode_session_end"), (
         "palinode_push must appear before palinode_session_end"
@@ -96,6 +98,92 @@ def test_wrap_light_step0_scaffolds_into_command(tmp_path: Path):
     wrap = (tmp_path / ".claude" / "commands" / "wrap.md").read_text()
     assert "Step 0" in wrap
     assert "git status" in wrap
+
+
+# ---- Running-work inventory and honest closing lines --------------------
+
+
+def test_wrap_light_inventory_sits_between_offer_and_push():
+    """Step 0a runs after the git offer and before any push or archive, and
+    the git offer's "nothing to land" path now leads to it, not past it."""
+    body = WRAP_COMMAND_BODY
+    i_offer = body.index("**Step 0 — Pre-flight")
+    i_inventory = body.index("**Step 0a — Inventory of running work")
+    i_push = body.index("**Step 1 — Push")
+    i_archive = body.index("**Step 2 — Archive")
+    assert i_offer < i_inventory < i_push < i_archive
+    assert "go straight to\n  Step 0a" in body
+    assert "proceed to Step 0a" in body
+    assert "Step 0a only reports" in body
+
+
+@pytest.mark.parametrize("body", [WRAP_COMMAND_BODY, WRAP_HEAVY_COMMAND_BODY], ids=["light", "heavy"])
+def test_wrap_inventory_reports_running_work_into_blockers(body):
+    """Both bodies record running work with a recovery handle under the
+    session_end `blockers`, and only report it: no wait, stop or message."""
+    assert "Report only: never wait for, stop or\nmessage any of it." in body
+    for prefix in (
+        "`RUNNING LOCALLY (ends on quit): <what> — recover by <handle>`",
+        "`RUNNING ELSEWHERE (<where>): <what> — survives: <observed|unknown>`",
+        "`INTERRUPTED (by restart): <what> — recover by <handle>`",
+    ):
+        assert prefix in body
+    # Recovery handles per kind of work.
+    assert "`claude --resume <session>`" in body
+    assert "its full command" in body
+    # Incomplete inventory: named triggers, and nothing is cleaned up.
+    assert "An empty list is not proof that nothing is running." in body
+    assert "While the inventory may be incomplete, clean nothing up" in body
+    # The entries reach the archive call.
+    archive_step = "Step 2" if body is WRAP_COMMAND_BODY else "Step 4"
+    assert f"Put each item in {archive_step}'s `blockers`" in body
+
+
+@pytest.mark.parametrize("body", [WRAP_COMMAND_BODY, WRAP_HEAVY_COMMAND_BODY], ids=["light", "heavy"])
+def test_wrap_closing_lines_never_promise_clear(body):
+    """No closing line says it is safe to /clear: the docs don't say what
+    /clear does to running work. The running-work lines apply in both bodies,
+    count local and remote work separately, and flag an incomplete inventory."""
+    assert "safe to /clear now" not in body
+    assert "Never claim it is safe to `/clear` while work runs." in body
+    assert "N tasks run locally and end on quit" in body
+    assert "Count local work only." in body
+    assert "N tasks run\n   elsewhere (<where>) and are not ended by a quit" in body
+    assert "Never fold it into line 2's count." in body
+    assert "`Inventory may be incomplete\n   (<reason>); nothing was cleaned up.`" in body
+    assert "Only when lines 2 and 4 are both absent may you add `Nothing is running\nlocally.`" in body
+    # Push state is read per transport, matching what each surface returns.
+    assert "`pushed` field" in body
+    assert "` + pushed`" in body and "(push pending — …)" in body
+
+
+@pytest.mark.parametrize("body", [WRAP_COMMAND_BODY, WRAP_HEAVY_COMMAND_BODY], ids=["light", "heavy"])
+def test_wrap_archive_writes_from_checkable_state(body):
+    """The archive step writes from state that can be checked, and treats an
+    agent's "done" as a claim to corroborate against an artifact."""
+    assert "Write all three fields from what you can check" in body
+    assert "corroborate its \"done\" against an artifact" in body
+    assert "label anything you could not check" in body
+    assert body.index("Write all three fields") < body.index("**Closing lines.**")
+
+
+@pytest.mark.parametrize("body", [WRAP_COMMAND_BODY, WRAP_HEAVY_COMMAND_BODY], ids=["light", "heavy"])
+def test_wrap_bodies_carry_no_worktree_cleanup(body):
+    """Neither body tells the agent to remove a worktree or run a cleanup helper."""
+    assert "git worktree remove" not in body
+    assert "wrap_worktrees" not in body
+    assert "Step 0b" not in body
+
+
+def test_wrap_closing_lines_reach_scaffolded_command(tmp_path: Path):
+    """The new closing lines land in the scaffolded .claude/commands/wrap.md."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["init", "--dir", str(tmp_path), "--hook"])
+    assert result.exit_code == 0, result.output
+    wrap = (tmp_path / ".claude" / "commands" / "wrap.md").read_text()
+    assert wrap == WRAP_COMMAND_BODY
+    assert "Step 0a — Inventory of running work" in wrap
+    assert "safe to /clear now" not in wrap
 
 
 # Hook script slurp-based extraction (mirrors) -------

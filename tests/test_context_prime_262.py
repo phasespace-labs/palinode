@@ -179,6 +179,28 @@ def test_digest_snapshots_ignores_status_log(mock_memory_dir):
     assert digest["recent_snapshots"] == []
 
 
+def test_digest_snapshots_ignore_typed_status_and_history_layers(mock_memory_dir):
+    """`project init` types its status layer ProjectSnapshot; it is still a log.
+
+    Nightly consolidation touches it every day, so selected by type alone it
+    would hold a Recent snapshots slot for good and push a wrap note out.
+    """
+    _seed(mock_memory_dir, "projects/p-status.md",
+          {"type": "ProjectSnapshot", "layer": "status", "entities": ["project/p"],
+           "title": "p status"})
+    _seed(mock_memory_dir, "projects/p-history.md",
+          {"type": "ProjectSnapshot", "entities": ["project/p"], "title": "p history"})
+    _seed(mock_memory_dir, "decisions/d-history.md",
+          {"type": "ProjectSnapshot", "category": "history", "entities": ["project/p"],
+           "title": "d history"})
+    _seed(mock_memory_dir, "projects/wrap.md",
+          {"type": "ProjectSnapshot", "entities": ["project/p"], "title": "Where I left off"})
+
+    digest = build_context_digest(project="p")
+
+    assert [r["file"] for r in digest["recent_snapshots"]] == ["projects/wrap.md"]
+
+
 def test_digest_skips_daily_and_archive(mock_memory_dir, monkeypatch):
     monkeypatch.setattr(config.context, "auto_detect", False)
     _seed(mock_memory_dir, "daily/2026-07-18.md", {"core": True, "title": "Daily"})

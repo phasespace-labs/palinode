@@ -65,6 +65,30 @@ def test_a_legacy_form_upgrades_to_a_current_form_of_the_same_registration(spec,
     assert form.change
 
 
+RETIRING = [
+    pytest.param(spec, config, id=f"{spec.name}-{config.scope}")
+    for spec in HARNESSES
+    for config in spec.config_files
+    if config.retired_forms
+]
+
+
+@pytest.mark.parametrize("spec, config", RETIRING)
+def test_a_form_a_config_file_retires_upgrades_to_the_form_that_file_renders(spec, config):
+    assert config.render_form is not None and config.render_form not in config.retired_forms
+    assert config.retired_change
+    for reg in spec.registrations:
+        forms = spec.commands(reg, PROJECT, config)
+        assert [f.text for f in forms] == [f.text for f in spec.commands(reg, PROJECT)]
+        for i, form in enumerate(forms):
+            assert spec.owns(form.text, PROJECT, config) == (reg, form)
+            if i in config.retired_forms:
+                assert not form.current
+                assert form.upgrade == spec.render(reg, PROJECT, config.render_form)["command"]
+                assert form.change == config.retired_change
+                assert spec.owns(form.upgrade, PROJECT, config)[1].current
+
+
 @pytest.mark.parametrize("spec", HARNESSES, ids=lambda s: s.name)
 def test_render_writes_the_first_form_and_owns_it(spec):
     for reg in spec.registrations:

@@ -124,7 +124,18 @@ curl -s -o /dev/null \
   --max-time 10 || true
 ```
 
-Register in `~/.claude/settings.json`:
+Register it in your Claude Code user settings: `$CLAUDE_CONFIG_DIR/settings.json`
+when `CLAUDE_CONFIG_DIR` is set (some launchers set it per profile),
+`~/.claude/settings.json` otherwise. Keep the script in `~/.claude/hooks/` either
+way: the command names it by that path.
+
+`palinode init --hook`, run from your home directory, does both: it installs the
+packaged scripts in `~/.claude/hooks/` and registers them in that settings file in
+this user form, so they run in every project. Codex, Cursor and Antigravity have no
+form that runs in every project, so `--codex-hook`, `--cursor-hooks` and
+`--agy-hooks` refuse to run from your home directory. Run them in each project.
+
+The registration:
 
 ```json
 {
@@ -177,7 +188,9 @@ context:
   injection_max_tokens: 1500   # palinode_session_init, palinode prime)
   recall_max_chars: 3000       # per-turn recall block
   recall_max_tokens: 750
-  core_gist_max_chars: 1500    # `palinode lint` flags core memories above this
+  core_gist_max_chars: 1500    # `palinode lint` flags core memories above this;
+                               # a save setting core=true above it is refused
+  core_default_ttl_days: 180   # expires_at stamped on a core save that gives none
 ```
 
 Tokens are estimated at 4 chars/token (an estimate, not a tokenizer); both caps

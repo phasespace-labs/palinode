@@ -63,12 +63,24 @@ def _refusal_detail(body: object) -> str | None:
     "(e.g. team/designer/role.md), in place of <category>/<slug>.md. Not with --slug.",
 )
 @click.option(
+    "--set-type",
+    "set_type",
+    is_flag=True,
+    default=False,
+    help="With --path: write --type into an existing file that has no type (a legacy "
+    "file). Without it, a path save refuses an untyped file. A typed file keeps its type.",
+)
+@click.option(
     "--core/--no-core",
     "core",
     default=None,
     help=(
         "Mark this memory as core (always injected at session start).  "
-        "Defaults to unset (regular memory)."
+        "Only for who the user is and how to work with them, an active project "
+        "(gist + pointer), or a standing rule that changes agent behaviour.  "
+        "Refused over context.core_gist_max_chars, on dated snapshots, daily and "
+        "session-end notes, and test or probe sources; an expires_at is stamped "
+        "when none is given.  Defaults to unset (regular memory)."
     ),
 )
 @click.option(
@@ -202,6 +214,7 @@ def save(
     title,
     slug,
     path,
+    set_type,
     core,
     confidence,
     priority,
@@ -326,6 +339,7 @@ def save(
             project=project,
             slug=slug,
             path=path,
+            set_type=set_type,
             core=core,
             confidence=confidence,
             priority=priority,
@@ -372,6 +386,12 @@ def save(
             else:
                 label = "Saved"
             console.print(f"[green]{label}:[/green] {filename} (id: {id_str})")
+            if result.get("core_expires_at_stamped"):
+                # Core admission: the server gave this core memory an expiry.
+                console.print(
+                    f"[dim]  core: expires_at stamped {result['core_expires_at_stamped']}; "
+                    "set metadata.expires_at to choose another[/dim]"
+                )
             # The file is persisted (and git-committed) regardless of embedding.
             # If the inline embed didn't complete — cold/absent Ollama — say so
             # plainly instead of leaving the user thinking the save half-failed:

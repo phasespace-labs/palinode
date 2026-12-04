@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "palinode"
-version = "0.25.1"
+version = "0.26.0"
 description = "Inspectable, correctable project memory in git-versioned Markdown for AI agents."
 authors = [
   {name = "Paul Kyle", email = "paul@phasespace.co"}
@@ -127,6 +127,13 @@ timeout = 60
 timeout_method = "thread"
 
 [tool.setuptools]
+# Package data comes only from the explicit [tool.setuptools.package-data]
+# lists below. With the default (true), setuptools also treats each data
+# folder (api/ui/static, api/ui/templates, hooks/scripts) as a would-be
+# namespace package and warns that it is "ignored". The wheel's file list is
+# the same either way, and tests/test_package_discovery.py checks every
+# data file under palinode/ is listed.
+include-package-data = false
 packages = [
     "palinode",
     "palinode.api",
@@ -148,6 +155,8 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
+# PEP 561 marker: the package ships its type information.
+"palinode" = ["py.typed"]
 # Ship the provenance UI's Jinja2 templates and static assets inside the wheel
 # (offline-first — no CDN). Without this, an installed wheel has the UI Python
 # but no templates/CSS and the router 500s at first render.

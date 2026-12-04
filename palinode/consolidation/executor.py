@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from palinode.core import git_tools
 from palinode.core.lifecycle import parse_moment
 from palinode.core.parser import split_frontmatter
+from palinode.consolidation.fact_ids import live_fact_count
 from palinode.consolidation.log_lines import older_than
 from palinode.consolidation.op_parse import op_kind
 
@@ -103,6 +104,52 @@ def _superseded_only_signal(file_path: str, content: str) -> str | None:
 
     policy, signal = classify(file_path, metadata)
     return signal if policy == SUPERSEDED_ONLY else None
+
+
+def _is_status_layer(content: str) -> bool:
+    """Return True if the file's frontmatter declares ``layer: status``.
+
+    A status layer (``projects/<slug>-status.md``) is the document nightly
+    consolidation compacts into, and the runner skips any target with no fact
+    markers. An op that retires its last live fact therefore leaves it skipped
+    by every later pass, so the executor holds a floor of one live fact there.
+    Parses defensively and falls open to "not a status layer", like the other
+    frontmatter guards.
+    """
+    try:
+        from palinode.core.parser import parse_markdown
+
+        metadata, _ = parse_markdown(content)
+    except Exception as exc:  # noqa: BLE001 — defensive: never let the guard raise
+        logger.warning(
+            "status-floor guard: unexpected error parsing frontmatter — "
+            "falling open to no-protection: %s",
+            exc,
+        )
+        return False
+    return isinstance(metadata, dict) and metadata.get("layer") == "status"
+
+
+def _empties_status_layer(
+    file_path: str, op: dict, fact_ids: list[str], body: str, candidate: str
+) -> bool:
+    """Would replacing *body* with *candidate* leave the status layer with no live fact?
+
+    Logs the refusal when it would. An op that changes nothing is not refused
+    here: it falls through to its own ``unmatched`` accounting.
+    """
+    if candidate == body or live_fact_count(candidate) > 0:
+        return False
+    logger.warning(
+        "%s rejected by status-layer floor: it would leave %s with no live "
+        "fact, and a status layer with none is skipped by every later "
+        "consolidation pass: fact(s) %s (rationale: %r)",
+        op_kind(op),
+        file_path,
+        ", ".join(fact_ids),
+        op.get("rationale", op.get("reason", "")),
+    )
+    return True
 
 
 def _normalize_fact_text(text: str) -> str:
@@ -202,7 +249,11 @@ def apply_operations(file_path: str, operations: list[dict], *,
                      the ADR-015 ``update_policy: replace`` guard, and the
                      ADR-020 guard that forbids retiring an identity/profile
                      document without evidence (an ARCHIVE with no
-                     ``superseded_by``, or a RETRACT with no ``falsified_by``).
+                     ``superseded_by``, or a RETRACT with no ``falsified_by``),
+                     and the status-layer floor: on a ``layer: status``
+                     document, an ARCHIVE, ARCHIVE_BEFORE or RETRACT that would
+                     leave no live fact is refused, because the runner skips a
+                     target with no facts and no op can add one back.
     """
     with open(file_path, encoding="utf-8") as f:
         content = f.read()
@@ -241,6 +292,13 @@ def apply_operations(file_path: str, operations: list[dict], *,
     # the retracted one (`falsified_by`). SUPERSEDE is untouched: it carries
     # its evidence as `new_text`.
     superseded_only_signal = _superseded_only_signal(file_path, content)
+
+    # A status layer keeps at least one live fact. The runner skips a target
+    # with no fact markers, and every op addresses an existing fact id, so a
+    # pass that retires the last one leaves the project skipped by every later
+    # pass. Checked per op against the body as it stands, so in a batch the
+    # first retirements apply and only the one that would empty it is refused.
+    is_status_layer = _is_status_layer(content)
 
     stats = {"kept": 0, "updated": 0, "merged": 0, "superseded": 0, "archived": 0, "archived_by_range": 0, "retracted": 0, "merge_rejected": 0, "protected_rejected": 0, "contradicts_proposed": 0, "unmatched": 0, "review_flagged": 0}
 
@@ -430,6 +488,11 @@ def apply_operations(file_path: str, operations: list[dict], *,
             fact_id = op.get("id")
             reason = op.get("rationale", op.get("reason", ""))
             if fact_id:
+                if is_status_layer and _empties_status_layer(
+                    file_path, op, [fact_id], body, _fact_line_pattern(fact_id).sub("", body)
+                ):
+                    stats["protected_rejected"] += 1
+                    continue
                 archived_body, removed = _archive_fact(body, fact_id, reason, file_path)
                 if removed:
                     body = archived_body
@@ -475,12 +538,23 @@ def apply_operations(file_path: str, operations: list[dict], *,
                 )
                 stats["unmatched"] += 1
                 continue
+            range_ids = list(dict.fromkeys(line.fact_id for line in in_range))
+            # The whole range or none of it: a date range is one op, and
+            # applying part of it would be a retirement no op proposed.
+            candidate = body
+            for fact_id in range_ids:
+                candidate = _fact_line_pattern(fact_id).sub("", candidate)
+            if is_status_layer and _empties_status_layer(
+                file_path, op, range_ids, body, candidate
+            ):
+                stats["protected_rejected"] += 1
+                continue
             archived_ids: list[str] = []
             archived_lines = 0
             # By id, in document order, each id once: on a document carrying
             # duplicate ids the first removal takes every line that id names,
             # and a second pass over the same id would find nothing.
-            for fact_id in dict.fromkeys(line.fact_id for line in in_range):
+            for fact_id in range_ids:
                 archived_body, removed = _archive_fact(body, fact_id, reason, file_path)
                 if removed:
                     body = archived_body
@@ -511,6 +585,11 @@ def apply_operations(file_path: str, operations: list[dict], *,
             fact_id = op.get("id")
             reason = op.get("reason", op.get("rationale", ""))
             if fact_id:
+                if is_status_layer and _empties_status_layer(
+                    file_path, op, [fact_id], body, _retracted_body(body, fact_id, reason)[0]
+                ):
+                    stats["protected_rejected"] += 1
+                    continue
                 retracted_body = _retract_fact(body, fact_id, reason, file_path)
                 if retracted_body != body:
                     body = retracted_body
@@ -699,6 +778,14 @@ def _supersede_fact(content: str, fact_id: str, new_text: str,
     return updated_content
 
 
+def _fact_line_pattern(fact_id: str) -> re.Pattern[str]:
+    """Every whole line carrying *fact_id* — what ARCHIVE removes."""
+    return re.compile(
+        r'^([\s]*[-*]\s+)(.*?)(<!-- fact:' + re.escape(fact_id) + r' -->)\n?',
+        re.MULTILINE
+    )
+
+
 def _archive_fact(
     content: str, fact_id: str, reason: str, file_path: str
 ) -> tuple[str, int]:
@@ -711,10 +798,7 @@ def _archive_fact(
     history separately: a 6-hex id can collide across genuinely different text,
     and recording only the first match would drop the others with no trace.
     """
-    pattern = re.compile(
-        r'^([\s]*[-*]\s+)(.*?)(<!-- fact:' + re.escape(fact_id) + r' -->)\n?',
-        re.MULTILINE
-    )
+    pattern = _fact_line_pattern(fact_id)
     removed = 0
     for match in pattern.finditer(content):
         removed += 1
@@ -727,12 +811,10 @@ def _archive_fact(
     return content, removed
 
 
-def _retract_fact(content: str, fact_id: str, reason: str, file_path: str) -> str:
-    """Mark a fact as retracted — explicitly wrong, not just stale.
+def _retracted_body(content: str, fact_id: str, reason: str) -> tuple[str, int]:
+    """*content* with *fact_id*'s first line tombstoned, and the substitution count.
 
-    Unlike ARCHIVE (removes silently), RETRACT leaves a visible tombstone
-    with strikethrough and reason so readers know the fact was wrong and why.
-    Aligns with IETF Knowledge Unit lifecycle (retract = known-incorrect).
+    No history write, so the status-layer floor can test the result first.
     """
     now = _utc_now().strftime("%Y-%m-%d")
     reason_text = f" — {reason}" if reason else ""
@@ -746,10 +828,21 @@ def _retract_fact(content: str, fact_id: str, reason: str, file_path: str) -> st
         old_text = m.group(2).strip()
         return f"{m.group(1)}~~{old_text}~~ [RETRACTED {now}{reason_text}] {m.group(3)}"
 
-    updated_content, substitutions = pattern.subn(replacer, content, count=1)
+    return pattern.subn(replacer, content, count=1)
+
+
+def _retract_fact(content: str, fact_id: str, reason: str, file_path: str) -> str:
+    """Mark a fact as retracted — explicitly wrong, not just stale.
+
+    Unlike ARCHIVE (removes silently), RETRACT leaves a visible tombstone
+    with strikethrough and reason so readers know the fact was wrong and why.
+    Aligns with IETF Knowledge Unit lifecycle (retract = known-incorrect).
+    """
+    updated_content, substitutions = _retracted_body(content, fact_id, reason)
     if substitutions == 0:
         return content
 
+    now = _utc_now().strftime("%Y-%m-%d")
     append_to_history(file_path, fact_id, f"Retracted ({now}): {reason}")
 
     return updated_content

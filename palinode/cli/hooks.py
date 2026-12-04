@@ -72,7 +72,8 @@ def hooks() -> None:
 def hooks_update(dry_run: bool, project_dir: Path | None, force: bool, fmt: str | None) -> None:
     """Refresh installed palinode hooks to the packaged copies.
 
-    Finds every palinode hook registered in ~/.claude/settings.json,
+    Finds every palinode hook registered in your Claude Code user settings
+    ($CLAUDE_CONFIG_DIR/settings.json when set, else ~/.claude/settings.json),
     .claude/settings.json and .claude/settings.local.json, in Codex's
     hooks.json and config.toml (user $CODEX_HOME or ~/.codex, and the
     project's .codex/), and in the project's .cursor/hooks.json and
@@ -86,7 +87,9 @@ def hooks_update(dry_run: bool, project_dir: Path | None, force: bool, fmt: str 
     with a backup when an earlier release wrote them: an async handler
     (which Claude Code cancels) is made synchronous, an unquoted
     ${CLAUDE_PROJECT_DIR} (which splits at a space in the project path) is
-    quoted, and an old timeout is reset. A registration a newer release
+    quoted, an old timeout is reset, and a "${CLAUDE_PROJECT_DIR}" command
+    in your user settings, as init from the home directory wrote it before
+    0.26, becomes ~/.claude/hooks/<script>. A registration a newer release
     added, whose script was never installed, is added with its script. A
     registration whose timeout you changed, or one you removed (its script is
     still there), is reported and changed only with --force. A registration

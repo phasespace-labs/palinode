@@ -86,6 +86,18 @@ class ConfigFile:
     #: registration a newer release introduced to it unasked. Elsewhere (a
     #: user-level or hand-assembled file) it is added only with ``--force``.
     init_writes: bool = False
+    #: For a user file whose directory an environment variable can move
+    #: (Claude Code's ``CLAUDE_CONFIG_DIR``): where it is when the variable is
+    #: unset. Run from the home directory, the project file at that path is
+    #: still the user file of every session started without the variable, so
+    #: it is taken as this file (:meth:`HarnessSpec.distinct_config_files`).
+    default_path: Callable[[Path, Path], Path] | None = None
+    #: Command forms (indices into :attr:`HarnessSpec.command_forms`) an
+    #: earlier release wrote into this file that are wrong here. In this file
+    #: each is a legacy form, rewritten to :attr:`render_form` and reported as
+    #: :attr:`retired_change` (:meth:`HarnessSpec.commands`).
+    retired_forms: tuple[int, ...] = ()
+    retired_change: str | None = None
 
 
 @dataclass(frozen=True)
@@ -185,8 +197,24 @@ class HarnessSpec:
 
     # -- writing -------------------------------------------------------------
 
-    def commands(self, reg: Registration, project_dir: Path) -> tuple[Command, ...]:
-        return self.command_forms(reg, project_dir)
+    def commands(
+        self, reg: Registration, project_dir: Path, config: ConfigFile | None = None,
+    ) -> tuple[Command, ...]:
+        """Every command form for ``reg``; in ``config``, its retired forms are legacy.
+
+        Without ``config``, the forms as a project file holds them. A form
+        ``config`` retires keeps its text, so it is still owned, and upgrades
+        to the form ``config`` renders.
+        """
+        forms = self.command_forms(reg, project_dir)
+        if config is None or not config.retired_forms or config.render_form is None:
+            return forms
+        target = forms[config.render_form].text
+        return tuple(
+            Command(form.text, current=False, upgrade=target, change=config.retired_change)
+            if i in config.retired_forms else form
+            for i, form in enumerate(forms)
+        )
 
     def render(self, reg: Registration, project_dir: Path, form: int = 0) -> dict:
         """The handler ``palinode init`` registers for ``reg``, in command form ``form``."""
@@ -198,7 +226,9 @@ class HarnessSpec:
         handler["timeout"] = reg.timeout
         return handler
 
-    def classify(self, handler: dict, project_dir: Path) -> tuple[Registration, Command, str] | None:
+    def classify(
+        self, handler: dict, project_dir: Path, config: ConfigFile | None = None,
+    ) -> tuple[Registration, Command, str] | None:
         """``(registration, form, state)`` for an owned handler, else None.
 
         The state compares the whole handler a release wrote, command, timeout
@@ -210,10 +240,11 @@ class HarnessSpec:
         * ``edited``: the command is palinode's, but its fields match no
           shipped form: someone changed them. Changed only with ``--force``.
 
-        Keys palinode does not write are not compared.
+        Keys palinode does not write are not compared. ``config`` is the file
+        the handler is in, when known: a form it retires is legacy there.
         """
         command = handler.get("command")
-        owned = self.owns(command, project_dir) if isinstance(command, str) else None
+        owned = self.owns(command, project_dir, config) if isinstance(command, str) else None
         if owned is None:
             return None
         reg, form = owned
@@ -225,18 +256,20 @@ class HarnessSpec:
             return reg, form, STATE_STALE
         return reg, form, STATE_EDITED
 
-    def registration_block(self, project_dir: Path) -> dict:
-        """A config file holding exactly palinode's registrations."""
+    def registration_block(self, project_dir: Path, form: int = 0) -> dict:
+        """A config file holding exactly palinode's registrations, in command form ``form``."""
         data: dict = {}
         if self.layout.kind == "flat":
             data["version"] = 1
         for reg in self.registrations:
-            self.layout.add(data, reg.event, self.render(reg, project_dir))
+            self.layout.add(data, reg.event, self.render(reg, project_dir, form))
         return data
 
     # -- recognising ---------------------------------------------------------
 
-    def owns(self, command: str, project_dir: Path) -> tuple[Registration, Command] | None:
+    def owns(
+        self, command: str, project_dir: Path, config: ConfigFile | None = None,
+    ) -> tuple[Registration, Command] | None:
         """The registration and form ``command`` is exactly, or None.
 
         Only the blanks the shell itself ignores around a word are trimmed.
@@ -245,7 +278,7 @@ class HarnessSpec:
         """
         text = command.strip(" \t")
         for reg in self.registrations:
-            for form in self.commands(reg, project_dir):
+            for form in self.commands(reg, project_dir, config):
                 if form.text == text:
                     return reg, form
         return None
@@ -283,15 +316,41 @@ class HarnessSpec:
         user files first, so that file keeps its user-level rules: added
         registrations use the user form and need ``--force``, and a user file
         that is not inspected is not inspected under its project name either.
+        A user file's :attr:`ConfigFile.default_path` counts as its path too, so
+        with ``CLAUDE_CONFIG_DIR`` set, ``~/.claude/settings.json`` is not walked
+        as the home directory's project file.
         """
         seen: set[str] = set()
         distinct = []
         for config in self.config_files:
             key = os.path.realpath(config.path(home, project_dir))
-            if key not in seen:
-                seen.add(key)
-                distinct.append(config)
+            if key in seen:
+                continue
+            seen.add(key)
+            if config.default_path is not None:
+                seen.add(os.path.realpath(config.default_path(home, project_dir)))
+            distinct.append(config)
         return distinct
+
+    def init_config(self, home: Path, project_dir: Path) -> ConfigFile:
+        """The config file ``palinode init`` writes for ``project_dir``, with its rules.
+
+        The project file, unless it is a user file under another name (run from
+        the home directory, :meth:`distinct_config_files`): then that user file,
+        at its own path and in its own render form.
+        """
+        project = next(c for c in self.config_files if c.init_writes)
+        distinct = self.distinct_config_files(home, project_dir)
+        if project in distinct:
+            return project
+        key = os.path.realpath(project.path(home, project_dir))
+        for config in distinct:
+            paths = [config.path(home, project_dir)]
+            if config.default_path is not None:
+                paths.append(config.default_path(home, project_dir))
+            if key in {os.path.realpath(p) for p in paths}:
+                return config
+        raise AssertionError(f"{self.name}: {project.path(home, project_dir)} is shadowed by no config file")
 
     def config_paths(self, home: Path, project_dir: Path, *, inspected_only: bool = True) -> list[Path]:
         return [
@@ -329,11 +388,11 @@ class HarnessSpec:
             )
         ]
 
-    def add_missing(self, data: dict, home: Path, project_dir: Path) -> bool:
+    def add_missing(self, data: dict, home: Path, project_dir: Path, form: int = 0) -> bool:
         """Append a handler for each missing registration, after every existing entry."""
         regs = self.missing(data, home, project_dir)
         for reg in regs:
-            self.layout.add(data, reg.event, self.render(reg, project_dir))
+            self.layout.add(data, reg.event, self.render(reg, project_dir, form))
         return bool(regs)
 
     def shape_problem(self, data: object) -> str | None:

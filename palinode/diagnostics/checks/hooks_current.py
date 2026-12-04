@@ -7,14 +7,18 @@ fresh, so they cannot see this; the stale copy surfaces only as recall or
 capture behaviour that a release was supposed to have fixed.
 
 This check walks the Claude Code settings cascade (user, project, project
-local — relative to the current directory), Codex's hook layers (user
+local — relative to the current directory; the user file is
+``$CLAUDE_CONFIG_DIR/settings.json`` when that is set, else
+``~/.claude/settings.json``), Codex's hook layers (user
 ``$CODEX_HOME`` or ``~/.codex``, and the project's ``.codex/``; ``hooks.json``
 and ``config.toml`` in each), the project's Cursor ``.cursor/hooks.json`` and
 Antigravity ``.agents/hooks.json``, compares every registered palinode hook
 script byte-for-byte with the packaged copy and every palinode registration
 with the harness spec that wrote it (ADR-023), and warns on drift with the
 command that fixes it. A registration someone changed or removed is noted,
-not warned about: it is the user's choice. Discovery and comparison are shared with
+not warned about: it is the user's choice. With ``CLAUDE_CONFIG_DIR`` set, it
+also warns when that settings file and ``~/.claude/settings.json`` register
+different palinode hooks: each serves the sessions the other does not. Discovery and comparison are shared with
 ``palinode hooks update`` (:mod:`palinode.hooks.installed`), so the diagnosis and
 the fix agree on what is installed. Non-palinode hooks are never read.
 
@@ -45,6 +49,7 @@ def hooks_current(ctx: DoctorContext) -> CheckResult:
         plan_registrations,
         registrations_to_fix_by_hand,
         settings_files,
+        user_settings_divergence,
     )
 
     home = ctx.home
@@ -52,8 +57,9 @@ def hooks_current(ctx: DoctorContext) -> CheckResult:
     statuses = [s for s in hook_statuses(home, project) if s.state != STATE_FOREIGN]
     plans = plan_registrations(home, project)
     by_hand = registrations_to_fix_by_hand(home, project)
+    divergence = user_settings_divergence(home)
 
-    if not statuses and not by_hand and not plans:
+    if not statuses and not by_hand and not plans and divergence is None:
         checked = ", ".join(str(p) for p in settings_files(home, project))
         return CheckResult(
             name=_NAME,
@@ -72,6 +78,20 @@ def hooks_current(ctx: DoctorContext) -> CheckResult:
                 f"{plan.path}: the {reg.event} hook (added in palinode {reg.since}) is not registered"
             )
     problems += [f"{f.path}: `{f.command}` {f.problem}" for f in by_hand]
+    diverged = ""
+    if divergence is not None:
+        only = [
+            f"only in {path}: {', '.join(hooks)}"
+            for path, hooks in ((divergence.profile, divergence.only_profile),
+                                (divergence.default, divergence.only_default))
+            if hooks
+        ]
+        diverged = (
+            f"Claude Code's two user settings files, {divergence.profile} and "
+            f"{divergence.default}, register different palinode hooks ({'; '.join(only)}). "
+            "Sessions with CLAUDE_CONFIG_DIR set read only the first, sessions without it "
+            "only the second."
+        )
 
     drifted = [s for s in statuses if s.state != STATE_CURRENT]
     for s in drifted:
@@ -108,7 +128,7 @@ def hooks_current(ctx: DoctorContext) -> CheckResult:
         if notes else ""
     )
 
-    if not problems:
+    if not problems and not diverged:
         versions = sorted({describe_version(s.packaged_version) for s in statuses})
         return CheckResult(
             name=_NAME,
@@ -126,8 +146,14 @@ def hooks_current(ctx: DoctorContext) -> CheckResult:
         f"`{UPDATE_COMMAND} --dry-run`). It replaces each stale palinode hook with "
         f"the packaged copy and repairs palinode's own registrations, keeping a backup "
         f"of each file it changes, and never touches other hooks."
-    )
+    ) if problems else ""
     extra: list[str] = []
+    if divergence is not None:
+        extra.append(
+            "Register the same palinode hooks in both user settings files: copy the missing "
+            f"entries across, or, with CLAUDE_CONFIG_DIR set, run `{UPDATE_COMMAND} --force` "
+            f"to add a missing one to {divergence.profile} when it already registers another."
+        )
     if any(s.state == STATE_EDITED for s in drifted):
         extra.append(f"An edited hook is replaced only with `{UPDATE_COMMAND} --force`.")
     if any(s.state == STATE_SYMLINK for s in drifted):
@@ -142,17 +168,26 @@ def hooks_current(ctx: DoctorContext) -> CheckResult:
         name=_NAME,
         severity="warn",
         passed=False,
-        message=(
+        message=" ".join(m for m in (
             "Installed palinode hooks differ from what this release ships, so fixes "
-            f"shipped in them are not running: {'; '.join(problems)}." + note_text
-        ),
-        remediation=" ".join([remediation, *extra]),
+            f"shipped in them are not running: {'; '.join(problems)}." if problems else "",
+            diverged,
+        ) if m) + note_text,
+        remediation=" ".join(r for r in [remediation, *extra] if r),
         tags=("fast",),
     )
 
 
 def _explain(change: str) -> str:
     """What a pending registration repair means for the user."""
+    from palinode.hooks.claude import CHANGE_USER_FORM
+
+    if change == CHANGE_USER_FORM:
+        return (
+            'a palinode hook command in your user settings is "${CLAUDE_PROJECT_DIR}"/.claude/hooks/…, '
+            "the form for a project's own settings, so it runs each project's copy of the script, "
+            "and in a project without one the hook does not run"
+        )
     if change.startswith("made the") and change.endswith("synchronous"):
         event = change.split()[2]
         return (
