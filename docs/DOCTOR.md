@@ -207,7 +207,7 @@ Tagged `fast`: a bounded read of a handful of small files, no network.
 
 `palinode init --hook` copies the Claude Code hook scripts once, and later runs skip them. An install keeps the hook it started with while the server and the packaged hooks move on. Release smokes install the current hook fresh, so they never see the stale copy. It shows up only as recall or capture behaviour that a release was supposed to have fixed.
 
-The check walks the Claude Code settings cascade relative to the current directory (the user file, `$CLAUDE_CONFIG_DIR/settings.json` when `CLAUDE_CONFIG_DIR` is set and `~/.claude/settings.json` otherwise, then `.claude/settings.json` and `.claude/settings.local.json`), Codex's hook layers (`hooks.json` and `config.toml` under `$CODEX_HOME`, default `~/.codex`, and under `.codex/`), and the project's Cursor `.cursor/hooks.json` and Antigravity `.agents/hooks.json`. It compares every palinode hook script byte-for-byte with the packaged copy, and every palinode registration with what this release writes. Hooks that are not palinode's are ignored. The rules are the ones [`palinode hooks update`](CLI.md#palinode-hooks-update) applies, so the diagnosis and the fix agree.
+The check walks the Claude Code settings cascade relative to the current directory (the user file, `$CLAUDE_CONFIG_DIR/settings.json` when `CLAUDE_CONFIG_DIR` is set and `~/.claude/settings.json` otherwise, then `.claude/settings.json` and `.claude/settings.local.json`; run from your home directory with `CLAUDE_CONFIG_DIR` set, `~/.claude/settings.json` too, under the user file's rules), Codex's hook layers (`hooks.json` and `config.toml` under `$CODEX_HOME`, default `~/.codex`, and under `.codex/`), and the project's Cursor `.cursor/hooks.json` and Antigravity `.agents/hooks.json`. It compares every palinode hook script byte-for-byte with the packaged copy, and every palinode registration with what this release writes. Hooks that are not palinode's are ignored. The rules are the ones [`palinode hooks update`](CLI.md#palinode-hooks-update) applies, so the diagnosis and the fix agree.
 
 - Warn: a palinode hook differs from the packaged copy, or is registered but missing. The message names each path with its installed and packaged `palinode-hook-version` stamps; copies from before the stamp existed show as `unstamped`. A copy that matches no palinode release is named as edited. The remediation is `palinode hooks update`, run from the same directory (`--dry-run` first to see the diff), and `--force` for an edited copy.
 - Warn: a palinode registration an earlier release wrote needs a repair (async, an unquoted `${CLAUDE_PROJECT_DIR}`, an old timeout, the project form `"${CLAUDE_PROJECT_DIR}"/.claude/hooks/…` in the user settings file), or a registration a newer release added is missing from a file `palinode init` writes. `palinode hooks update` fixes both.
@@ -365,11 +365,11 @@ When `audit.enabled=true`, validates that `audit.log_path` is absolute and that 
 
 | Check | Severity | Catches |
 |---|---|---|
-| `claude_md_palinode_block` | warn | Neither the global nor any project `CLAUDE.md` has a `## Memory (Palinode)` block |
+| `claude_md_palinode_block` | warn | Neither the global nor any project `CLAUDE.md` or `.claude/CLAUDE.md` has a `## Memory (Palinode)` block |
 
 #### `claude_md_palinode_block`
 
-Walks `~/.claude/CLAUDE.md` (the global Claude Code config) and every `CLAUDE.md` in cwd and its ancestors up to `$HOME`. Warns when *none* of them carry the `## Memory (Palinode)` block heading (`palinode init` and `doctor --fix` share one detector for this — see below — so a file that merely mentions "palinode" in prose does not pass).
+Walks `~/.claude/CLAUDE.md` (the global Claude Code config) and, in cwd and each of its ancestors up to `$HOME`, the two files Claude Code reads for a project: `CLAUDE.md` and `.claude/CLAUDE.md`, which is where `palinode init` writes the block. A passing result names the files it found the block in. Warns when *none* of them carry the `## Memory (Palinode)` block heading (`palinode init` and `doctor --fix` share one detector for this — see below — so a file that merely mentions "palinode" in prose does not pass).
 
 Rationale: this is the #1 install-day footgun for self-hosted users. The MCP tools register and work fine, but the LLM never reaches for them at session boundaries unless told to. A passing palinode install with no CLAUDE.md block is technically correct and operationally invisible.
 
@@ -490,7 +490,7 @@ These are the recurring incident shapes that motivated each check. Names are ano
 
 **Which checks catch it.**
 
-- `claude_md_palinode_block` — warn: neither the global `~/.claude/CLAUDE.md` nor any project `CLAUDE.md` in scope has a `## Memory (Palinode)` block.
+- `claude_md_palinode_block` — warn: neither the global `~/.claude/CLAUDE.md` nor any project `CLAUDE.md` or `.claude/CLAUDE.md` in scope has a `## Memory (Palinode)` block.
 
 **Resolution.** `palinode init` scaffolds the Memory (Palinode) block; `palinode doctor --fix` appends it to an existing `CLAUDE.md`. The block tells the LLM to call `palinode_search` at session start, `palinode_save` at milestones, and `palinode_session_end` before `/clear`.
 

@@ -773,6 +773,85 @@ class TestClaudeMdPalinodeBlock:
 
         assert result.passed is True
 
+    def test_project_set_up_by_palinode_init_passes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`palinode init` writes the block to <project>/.claude/CLAUDE.md; the check finds it there."""
+        from click.testing import CliRunner
+
+        from palinode.cli.init import init
+
+        home = tmp_path / "home"
+        home.mkdir()
+        project = home / "work" / "sample-project"
+        project.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        monkeypatch.chdir(project)
+
+        out = CliRunner().invoke(init, [
+            "--dir", str(project), "--no-mcp", "--no-hook", "--no-slash", "--no-prompts",
+            "--no-skill", "--no-agents", "--no-cursor",
+        ])
+        assert out.exit_code == 0, out.output
+        written = (project / ".claude" / "CLAUDE.md").resolve()
+        assert written.is_file()
+        assert not (project / "CLAUDE.md").exists()
+
+        result = run_one(_ctx(home), "claude_md_palinode_block")
+
+        assert result.passed is True, result.message
+        assert result.message == f"Palinode memory block found in: {written}"
+
+    def test_dot_claude_claude_md_in_an_ancestor_counts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        project = home / "work" / "sample-project"
+        sub = project / "src"
+        sub.mkdir(parents=True)
+        (project / ".claude").mkdir()
+        (project / ".claude" / "CLAUDE.md").write_text(
+            "# Project\n\n## Memory (Palinode)\nUse palinode_search.\n"
+        )
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        monkeypatch.chdir(sub)
+
+        result = run_one(_ctx(home), "claude_md_palinode_block")
+
+        assert result.passed is True
+        assert str((project / ".claude" / "CLAUDE.md").resolve()) in result.message
+
+    def test_dot_claude_claude_md_without_the_block_still_warns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        project = home / "sample-project"
+        (project / ".claude").mkdir(parents=True)
+        (project / ".claude" / "CLAUDE.md").write_text("# Project — no memory instructions here\n")
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        monkeypatch.chdir(project)
+
+        result = run_one(_ctx(home), "claude_md_palinode_block")
+
+        assert result.passed is False
+        assert str((project / ".claude" / "CLAUDE.md").resolve()) in result.remediation
+
+    def test_project_with_neither_file_warns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        project = home / "sample-project"
+        (project / ".claude").mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        monkeypatch.chdir(project)
+
+        result = run_one(_ctx(home), "claude_md_palinode_block")
+
+        assert result.passed is False
+        assert result.severity == "warn"
+        assert ".claude/CLAUDE.md in project directories" in result.message
+
 
 # ===========================================================================
 # audit_log_writable

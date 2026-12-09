@@ -54,7 +54,7 @@ client's scope in its own way:
 | Tier | How the client's project reaches the server |
 |------|---------------------------------------------|
 | **Hooks** (Claude Code, Codex, Cursor, Antigravity) | The session-start prime and the per-turn resolve send the session's `cwd` (the first workspace root, for Cursor and Antigravity); the server resolves the project from it the same way the controls check does. Set `PALINODE_PROJECT` in the hook environment to name the project explicitly instead. |
-| **Native plugins** (Pi, Cline) | The per-turn resolve and the session-start prime send the workspace directory. |
+| **Native plugins** (Pi, Cline) | The per-turn resolve and the session-start prime send the workspace directory. The capture floor sends repository identity the way the capture hooks do (see "Linked worktrees" below), and a pinned project: `PALINODE_PROJECT`, or Cline's `project` option. |
 | **MCP over stdio** | The MCP process runs on the client's machine, so its own directory (or `PALINODE_PROJECT`) is the client's. |
 | **MCP over HTTP** | Send the `X-Palinode-Project` header: `palinode mcp-config --http --project <slug>` emits it. Without it, a call is unscoped, and the search output says `Scope: none (none)`. |
 
@@ -124,11 +124,28 @@ session ID, the plugin process lifetime is treated as the session.
 
 **Linked worktrees.** An agent working in a linked git worktree
 (`.claude/worktrees/<task>`) has a directory named after the task. The shipped
-hooks (prompt and session start) and the plugin core send the repository's main
-worktree root as `cwd` instead: the parent of
+hooks (prompt and session start, session end and post-compact) and the plugin
+core send the repository's main worktree root as `cwd` instead: the parent of
 `git rev-parse --git-common-dir` when that ends in `/.git`. A server on another
 machine then resolves the repository's project rather than the task's. This is
 best effort: with no `git`, or outside a work tree, the `cwd` goes as it is.
+The two capture hooks also check the directory the session ran in against path
+exclusions, and the session-end note keeps it as its `cwd`. The Pi and Cline
+capture floor does the same: its controls check sends the repository root, a
+second check covers the session's own directory before any summary is sent,
+and its `/session-end` carries the project the first check resolved, with the
+session's own directory as `cwd`.
+
+**Directories with no git identity.** A capture from a directory git places in
+no repository (a sandbox copy, a scratch directory) is saved with no project
+unless `PALINODE_PROJECT` or a `context.project_map` entry names one. It does
+not mint a `project/` slug from the directory's name. The capture hooks and
+the Pi and Cline capture floor send `git_identity: false` to say so; against
+an API older than 0.27.0, which refuses that field on `/controls/check`, they
+ask once more without it. A server that can see the directory checks it
+itself when a client does not say. Reads from such a directory are unchanged:
+session start, per-prompt recall and search still scope to the directory's
+name.
 
 ### When a project has both `.claude/CLAUDE.md` and `AGENTS.md`
 

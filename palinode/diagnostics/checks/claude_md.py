@@ -1,11 +1,13 @@
 """
 Check: claude_md_palinode_block
 
-Walks the user's HOME directory for ~/.claude/CLAUDE.md (global) and any
-CLAUDE.md in ancestor directories of cwd up to HOME (project-level).  For
-each file found, checks whether it carries a Palinode memory block heading
-(``has_memory_block`` — the same detector `palinode init` and `doctor --fix`
-use, so the three can never disagree about what "already wired up" means).
+Walks the user's HOME directory for ~/.claude/CLAUDE.md (global) and, in
+cwd and each ancestor up to HOME (project-level), the two files Claude Code
+reads for a project: CLAUDE.md and .claude/CLAUDE.md, where `palinode init`
+writes the block.  For each file found, checks whether it carries a
+Palinode memory block heading (``has_memory_block`` — the same detector
+`palinode init` and `doctor --fix` use, so the three can never disagree
+about what "already wired up" means).
 A file that merely mentions "palinode" in prose does not count.
 
 If NEITHER the global nor any project CLAUDE.md has the block, warns. This
@@ -32,7 +34,8 @@ def _find_claude_md_files(home: Path, cwd: Path) -> list[Path]:
 
     Checks:
       1. ~/.claude/CLAUDE.md  (global)
-      2. Every CLAUDE.md in cwd and its ancestors up to home (project-level)
+      2. CLAUDE.md and .claude/CLAUDE.md in cwd and each ancestor up to
+         home (project-level); ``palinode init`` writes the second
 
     The list is deduplicated and only includes paths that actually exist.
     """
@@ -52,6 +55,7 @@ def _find_claude_md_files(home: Path, cwd: Path) -> list[Path]:
     current = cwd.resolve()
     while True:
         _add(current / "CLAUDE.md")
+        _add(current / ".claude" / "CLAUDE.md")
         if current == home or current == current.parent:
             break
         current = current.parent
@@ -87,8 +91,8 @@ def claude_md_palinode_block(ctx: DoctorContext) -> CheckResult:
             severity="warn",
             passed=False,
             message=(
-                "No CLAUDE.md files found (checked ~/.claude/CLAUDE.md and "
-                "project directories up to home).  "
+                "No CLAUDE.md files found (checked ~/.claude/CLAUDE.md, and "
+                "CLAUDE.md and .claude/CLAUDE.md in project directories up to home).  "
                 "The LLM will not know to use palinode tools at session boundaries."
             ),
             remediation=(

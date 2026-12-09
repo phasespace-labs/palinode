@@ -32,6 +32,10 @@ DIGEST_KEYS = {
     "recent_decisions",
     "open_action_items",
     "recent_snapshots",
+    # The Projects section (palinode.core.active_projects): its rows, and
+    # whether they were derived or are a hand-written index's pointer.
+    "active_projects",
+    "active_projects_source",
     "_palinode_hint",
     "mode",
     "scope_chain",
@@ -480,3 +484,100 @@ def test_non_core_project_record_is_not_a_recent_snapshot(scoped_memory_dir, tmp
     snap_files = {r["file"] for r in res.json()["recent_snapshots"]}
     assert snap_files == {f"projects/wrap-{i}.md" for i in range(MAX_RECENT_SNAPSHOTS)}
     assert "projects/palinode.md" not in _core_files(res)
+
+
+def _wrap_notes(tmp_path, project: str) -> set[str]:
+    """A full Recent snapshots section of dated wrap notes."""
+    from palinode.core.context_prime import MAX_RECENT_SNAPSHOTS
+
+    os.makedirs(os.path.join(tmp_path, "projects"), exist_ok=True)
+    for i in range(MAX_RECENT_SNAPSHOTS):
+        (tmp_path / "projects" / f"wrap-{i}.md").write_text(
+            f"---\ntitle: Wrap {i}\ntype: ProjectSnapshot\n"
+            f"last_updated: '2026-11-2{i}T00:00:00+00:00'\n"
+            f"entities:\n- project/{project}\n---\nbody"
+        )
+    return {f"projects/wrap-{i}.md" for i in range(MAX_RECENT_SNAPSHOTS)}
+
+
+def _snap_files(res) -> set[str]:
+    return {row["file"] for row in res.json()["recent_snapshots"]}
+
+
+def test_non_core_project_index_is_not_a_recent_snapshot(scoped_memory_dir, tmp_path):
+    # A project index is the living list of active projects. Tagged with the
+    # session's project and newer than every wrap note, it still takes no slot.
+    wraps = _wrap_notes(tmp_path, "orbit")
+    (tmp_path / "projects" / "active-projects.md").write_text(
+        "---\ntitle: Active projects\ntype: ProjectSnapshot\nrecord_kind: project-index\n"
+        "update_policy: replace\nlast_updated: '2026-11-29T00:00:00+00:00'\n"
+        "entities:\n- project/orbit\n---\nbody"
+    )
+    res = client.post("/context/prime", json={"cwd": "/w/orbit"})
+    assert _snap_files(res) == wraps
+    assert "projects/active-projects.md" not in _core_files(res)
+
+
+def test_core_project_index_past_the_core_cap_is_not_a_recent_snapshot(
+    scoped_memory_dir, tmp_path,
+):
+    # Only the first MAX_CORE_MEMORIES core rows leave Recent snapshots for
+    # being core; an index past that cap is left out by its kind.
+    from palinode.core.context_prime import MAX_CORE_MEMORIES
+
+    wraps = _wrap_notes(tmp_path, "orbit")
+    for i in range(MAX_CORE_MEMORIES):
+        (tmp_path / "decisions" / f"rule-{i}.md").write_text(
+            f"---\ntitle: Rule {i}\ntype: Decision\ncore: true\n"
+            f"last_updated: '2026-12-1{i}T00:00:00+00:00'\n---\nbody"
+        )
+    (tmp_path / "projects" / "active-projects.md").write_text(
+        "---\ntitle: Active projects\ntype: ProjectSnapshot\nrecord_kind: project-index\n"
+        "core: true\nlast_updated: '2026-11-29T00:00:00+00:00'\n"
+        "entities:\n- project/orbit\n---\nbody"
+    )
+    res = client.post("/context/prime", json={"cwd": "/w/orbit"})
+    assert "projects/active-projects.md" not in _core_files(res)
+    assert _snap_files(res) == wraps
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        # What the PostCompact hook writes.
+        "source: claude-code-compaction\nsession_id: abc12345\n"
+        "compaction_trigger: auto\ncompacted_at: '2026-11-29T00:00:00Z'\n",
+        # A re-save that replaced the source still carries the hook's stamps.
+        "source: api\ncompacted_at: '2026-11-29T00:00:00Z'\n",
+        "source: api\ncompaction_trigger: manual\n",
+    ],
+    ids=["hook", "compacted_at", "compaction_trigger"],
+)
+def test_compaction_checkpoint_is_not_a_recent_snapshot(scoped_memory_dir, tmp_path, markers):
+    # A checkpoint tagged with the session's project and newer than every
+    # wrap note takes no slot; the dated wrap notes keep all of them.
+    wraps = _wrap_notes(tmp_path, "orbit")
+    (tmp_path / "projects" / "orbit-checkpoint.md").write_text(
+        "---\ntitle: Compaction checkpoint\ntype: ProjectSnapshot\nepistemic: inference\n"
+        f"{markers}last_updated: '2026-11-29T00:00:00+00:00'\n"
+        "entities:\n- project/orbit\n---\nbody"
+    )
+    res = client.post("/context/prime", json={"cwd": "/w/orbit"})
+    assert _snap_files(res) == wraps
+
+
+def test_a_dated_wrap_note_beside_a_checkpoint_is_a_recent_snapshot(scoped_memory_dir, tmp_path):
+    os.makedirs(os.path.join(tmp_path, "projects"))
+    (tmp_path / "projects" / "compaction-checkpoint-abc12345.md").write_text(
+        "---\ntitle: Compaction checkpoint\ntype: ProjectSnapshot\n"
+        "source: claude-code-compaction\ncompaction_trigger: auto\n"
+        "compacted_at: '2026-11-29T00:00:00Z'\nlast_updated: '2026-11-29T00:00:00+00:00'\n"
+        "entities:\n- project/orbit\n---\nbody"
+    )
+    (tmp_path / "projects" / "session-end-2026-11-28-orbit.md").write_text(
+        "---\ntitle: Wrap\ntype: ProjectSnapshot\nsource: claude-code\n"
+        "last_updated: '2026-11-28T00:00:00+00:00'\n"
+        "entities:\n- project/orbit\n---\nbody"
+    )
+    res = client.post("/context/prime", json={"cwd": "/w/orbit"})
+    assert _snap_files(res) == {"projects/session-end-2026-11-28-orbit.md"}

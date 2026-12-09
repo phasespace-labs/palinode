@@ -148,10 +148,13 @@ def reindex_api(since: str | None = None) -> dict[str, Any]:
                 _reindex_state["files_processed"] = count + errors
 
             gc_paths_removed, gc_chunks_removed = store.gc_orphaned_chunks(files)
+            gc_entity_paths_removed = store.gc_orphaned_entities(files)
             logger.info(
-                "reindex GC: %d orphaned paths removed from index (%d chunks)",
+                "reindex GC: %d orphaned paths removed from index (%d chunks); "
+                "entity rows of %d more missing files removed",
                 gc_paths_removed,
                 gc_chunks_removed,
+                gc_entity_paths_removed,
             )
 
             # Rebuild FTS5 after bulk reindex to ensure consistency
@@ -169,6 +172,7 @@ def reindex_api(since: str | None = None) -> dict[str, Any]:
             "errors": errors,
             "gc_paths_removed": gc_paths_removed,
             "gc_chunks_removed": gc_chunks_removed,
+            "gc_entity_paths_removed": gc_entity_paths_removed,
             "fts_chunks": fts_count,
         }
     finally:

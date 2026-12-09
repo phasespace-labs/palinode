@@ -60,6 +60,7 @@ from palinode.core.path_guard import (
     resolve_memory_path,
     to_rel_path,
 )
+from palinode.core.placeholder_refs import placeholder_refusal
 from palinode.core.skip_dirs import is_skipped_path
 from palinode.core.typed_links import is_well_formed_ref
 
@@ -596,7 +597,8 @@ def save_memory(
         SaveValidationError: any input rejection — malformed envelope, unknown
             ``update_policy``/``status``/``visibility``/``epistemic``, a failed
             security scan, bad TTL, a malformed source/link/claim anchor, or a
-            core save that core admission refuses.
+            core save that core admission refuses, or an entity on the
+            placeholder list (:mod:`palinode.core.placeholder_refs`).
     """
     # Fail loud BEFORE any write: an envelope indexed as memory is silent
     # corruption. No fallback file is needed on this path the way session-end
@@ -656,6 +658,29 @@ def save_memory(
     category = _TYPE_TO_CATEGORY.get(type, "inbox")
     # What names this memory in ids, commits and links: its path relative to the store.
     rel_ref = save_path or f"{category}/{slug}.md"
+
+    # Normalize entity refs: bare strings get a category prefix.
+    # e.g. "palinode" → "project/palinode", "alice" → "person/alice"
+    raw_entities = list(entities or [])
+    # ADR-010: ``project`` is sugar for the ``project/<slug>`` entity.
+    if project:
+        project_ref = project if "/" in project else f"project/{project}"
+        if project_ref not in raw_entities:
+            raw_entities.append(project_ref)
+    normalized_entities = _normalize_entities(raw_entities, category)
+
+    # A ref that names nobody in particular (`project/repo`, `person/user`) is
+    # refused, never rewritten: there is no subject to rewrite it to. Only what
+    # the caller passed is judged, in every channel an entity arrives by
+    # (`entities`, `project`, `metadata.entities`). The entities a re-save
+    # carries from the file it replaces are that file's own; lint reports them.
+    _meta_entities = metadata.get("entities") if isinstance(metadata, dict) else None
+    placeholder = placeholder_refusal([
+        *normalized_entities,
+        *(_meta_entities if isinstance(_meta_entities, list) else []),
+    ])
+    if placeholder:
+        raise SaveValidationError(placeholder)
 
     # ADR-015 §2.1: validate the write-semantics axis. Reject an
     # unknown update_policy outright rather than silently coercing — a typo'd
@@ -833,16 +858,6 @@ def save_memory(
     disambiguated_from = (
         original_slug if save_outcome == "disambiguated" else None
     )
-
-    # Normalize entity refs: bare strings get a category prefix.
-    # e.g. "palinode" → "project/palinode", "alice" → "person/alice"
-    raw_entities = list(entities or [])
-    # ADR-010: ``project`` is sugar for the ``project/<slug>`` entity.
-    if project:
-        project_ref = project if "/" in project else f"project/{project}"
-        if project_ref not in raw_entities:
-            raw_entities.append(project_ref)
-    normalized_entities = _normalize_entities(raw_entities, category)
 
     # Capture a single UTC timestamp for both created_at and last_updated so
     # that they are identical on first write (file must not be born stale).

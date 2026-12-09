@@ -86,3 +86,50 @@ def test_gc_orphaned_chunks_deletes_removed_file_index_rows(tmp_path: Path, monk
     assert _count("chunks_vec", "WHERE id = ?", ("existing-1",)) == 1
     assert _count("entities", "WHERE file_path = ?", (existing_path,)) == 1
     assert _count("chunks_fts") == _count("chunks")
+
+
+def test_gc_orphaned_entities_removes_rows_of_missing_files_that_have_no_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Entity rows whose file is gone and has no chunks left are never visited
+    by the chunk GC; the entity GC removes them and nothing else."""
+    db_path = tmp_path / ".palinode.db"
+    monkeypatch.setattr(config, "memory_dir", str(tmp_path))
+    monkeypatch.setattr(config, "db_path", str(db_path))
+    monkeypatch.setattr(config.git, "auto_commit", False)
+    store.init_db()
+
+    kept = tmp_path / "kept.md"
+    kept.write_text("# Kept\nbody\n")
+    no_chunks_kept = tmp_path / "entities-only.md"  # on disk, valid, but no chunks
+    no_chunks_kept.write_text("---\nentities: [project/orbit]\n---\n")
+    ghost = "/elsewhere/old-host/decisions/gone.md"  # another host's path, no chunks
+    upsert_chunks([_chunk("kept-1", str(kept), "kept alpha")], skip_unchanged=False)
+
+    db = store.get_db()
+    try:
+        db.executemany(
+            "INSERT INTO entities (entity_ref, file_path, category, last_seen) VALUES (?, ?, ?, ?)",
+            [
+                ("project/orbit", str(kept), "test", "2026-12-08T00:00:00Z"),
+                ("project/orbit", str(no_chunks_kept), "test", "2026-12-08T00:00:00Z"),
+                ("project/orbit", ghost, "test", "2026-12-08T00:00:00Z"),
+                ("project/other-project", ghost, "test", "2026-12-08T00:00:00Z"),
+            ],
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    valid = {str(kept), str(no_chunks_kept)}
+    # The chunk GC has nothing to do and leaves the ghost rows behind.
+    assert store.gc_orphaned_chunks(valid) == (0, 0)
+    assert _count("entities", "WHERE file_path = ?", (ghost,)) == 2
+
+    assert store.gc_orphaned_entities(valid) == 1
+    assert _count("entities", "WHERE file_path = ?", (ghost,)) == 0
+    assert _count("entities", "WHERE file_path = ?", (str(kept),)) == 1
+    assert _count("entities", "WHERE file_path = ?", (str(no_chunks_kept),)) == 1
+    assert _count("chunks", "WHERE file_path = ?", (str(kept),)) == 1
+    # Idempotent.
+    assert store.gc_orphaned_entities(valid) == 0

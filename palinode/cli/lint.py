@@ -345,6 +345,32 @@ def lint(fmt, deep_contradictions, max_llm_calls, similarity_threshold, propose,
 
     console.print("")
 
+    # Refs that name nobody in particular (`project/repo`, `person/user`). A save
+    # now refuses them; files that already carry one are listed, never changed.
+    placeholder_refs = data.get("placeholder_refs", [])
+    if placeholder_refs:
+        counts: dict[str, int] = {}
+        for item in placeholder_refs:
+            for ref in item["refs"]:
+                counts[ref] = counts.get(ref, 0) + 1
+        console.print(
+            f"[bold yellow]Placeholder Refs ({len(placeholder_refs)} files)[/bold yellow]"
+        )
+        console.print(
+            "  " + " · ".join(f"{ref} {n}" for ref, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+            markup=False,
+        )
+        for item in placeholder_refs:
+            console.print(f"  - {item['file']}: {', '.join(item['refs'])}", markup=False)
+        console.print(
+            "  [dim]These name no particular subject; new saves refuse them. "
+            "Nothing was changed.[/dim]"
+        )
+    else:
+        console.print("[green]✓ No placeholder refs[/green]")
+
+    console.print("")
+
     core_count = data.get("core_count", 0)
     if core_count > 10:
         console.print(f"[bold red]Core Files: {core_count}[/bold red] (recommended: ≤10 — prune with `palinode list --core-only`)")

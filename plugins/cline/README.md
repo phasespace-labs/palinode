@@ -104,6 +104,7 @@ same fields as options and they win over the environment.
 | `PALINODE_HOOK_INJECT_MAX_FILES` | `10` | Max core memories in the session-start digest; `0` disables priming |
 | `PALINODE_HOOK_INJECT_MAX_CHARS` | `4000` | Total cap on the session-start digest |
 | `PALINODE_HOOK_MIN_MESSAGES` | `3` | Minimum user messages before the capture floor fires |
+| `PALINODE_PROJECT` | *(unset)* | Pins the project the capture floor records under (a slug or `project/<slug>`; the `project` option wins over it). Unset, the server resolves it from the repository the session ran in: a linked worktree counts as its repository, and a directory git places in no repository records no project |
 | `PALINODE_CLINE_HOOK_DEADLINE_MS` | `2000` | Whole-hook deadline. Cline's plugin sandbox (anything installed with `cline plugin install`) kills a hook — and the plugin process — at 3000 ms, so recall must resolve or give up well inside that |
 
 ## Fail-open

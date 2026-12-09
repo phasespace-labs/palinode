@@ -108,6 +108,7 @@ def test_every_unreleased_bullet_sits_under_a_heading() -> None:
 # freezes it here) updates this constant as part of the release roll.
 
 _FROZEN_RELEASED = {
+    "0.27.0": "670211acd2651de0571956e4fc7468fd2db03e96749d05a2d51e351be89bbc91",
     "0.26.0": "f1d5d6a35c42840bca846cc3bac6358e7a10b260338ae4197ec89f869826b7e3",
     "0.25.1": "aec5af9fa50aa419d3ab2731952a6d9c8c9aecb79a56a6a2bc2904a7aac0617e",
     "0.25.0": "fd7c833c4309c642aad7c79a332621f79115580989c54ef430e948c2a4668243",

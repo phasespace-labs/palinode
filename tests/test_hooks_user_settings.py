@@ -30,6 +30,7 @@ from palinode.diagnostics.checks.hooks_current import hooks_current
 from palinode.diagnostics.types import DoctorContext
 from palinode.hooks import packaged_scripts
 from palinode.hooks.claude import CLAUDE
+from tests._hook_helpers import ship
 
 START = "palinode-session-start.sh"
 END = "palinode-session-end.sh"
@@ -404,9 +405,74 @@ def test_with_a_profile_from_home_the_default_file_is_not_a_project_file(env, pr
     default = home / ".claude" / "settings.json"
     before = _user_settings(default, events={"SessionEnd", "UserPromptSubmit", "PostCompact"})
 
-    assert _update("--force")["registrations"] == []
+    # As a project file init writes, the missing registration would be added
+    # unasked; as a user file, it is only reported.
+    report = _update()
+    assert report["registrations"] == []
+    assert [(k["path"], k["event"]) for k in report["registrations_kept"]] == [(str(default), "SessionStart")]
     assert default.read_text() == before
     assert not (home / ".claude" / "hooks" / START).exists()
+
+    # --force adds it in the user form, as it does with the variable unset.
+    [reg] = _update("--force")["registrations"]
+    assert reg["path"] == str(default)
+    assert _commands(default)["SessionStart"] == [f"~/.claude/hooks/{START}"]
+    assert not (profile / "settings.json").exists()
+
+
+#: An older release's session-start script; ``ship`` makes it a shipped version.
+STALE_START = "#!/bin/bash\n# palinode-session-start.sh, an older release's copy\nexit 0\n"
+
+
+def test_with_a_profile_from_home_update_refreshes_the_default_files_scripts(env, profile, monkeypatch):
+    """~/.claude/settings.json is the home directory's project file: its stale script is refreshed."""
+    home, _ = env
+    monkeypatch.chdir(home)
+    ship(monkeypatch, START, STALE_START)
+    _install_scripts(home)
+    stale = home / ".claude" / "hooks" / START
+    stale.write_text(STALE_START)
+    default = home / ".claude" / "settings.json"
+    before = _user_settings(default)
+
+    warned = _doctor(home, home)
+    assert not warned.passed
+    assert f"{stale} (installed unstamped" in warned.message
+
+    report = _update()
+    assert report["settings_checked"][:3] == [
+        str(profile / "settings.json"), str(default), str(home / ".claude" / "settings.local.json"),
+    ]
+    [refreshed] = [h for h in report["hooks"] if h["action"] == "updated"]
+    assert refreshed["path"] == str(stale)
+    assert refreshed["settings"] == [str(default)]
+    assert stale.read_text() == packaged_scripts()[START]
+    assert report["registrations"] == []
+    assert default.read_text() == before
+    assert not (profile / "settings.json").exists()
+    assert _doctor(home, home).passed
+
+
+def test_with_a_profile_from_a_project_the_default_file_is_still_not_checked(env, profile):
+    home, project = env
+    _install_scripts(home)
+    _user_settings(home / ".claude" / "settings.json")
+    checked = _update()["settings_checked"]
+    assert str(profile / "settings.json") in checked
+    assert str(home / ".claude" / "settings.json") not in checked
+
+
+def test_without_a_profile_from_home_the_default_file_is_checked_once(env, monkeypatch):
+    home, _ = env
+    monkeypatch.chdir(home)
+    _install_scripts(home)
+    default = home / ".claude" / "settings.json"
+    _user_settings(default)
+    report = _update()
+    assert report["settings_checked"].count(str(default)) == 1
+    assert {h["path"]: h["settings"] for h in report["hooks"]} == {
+        str(home / ".claude" / "hooks" / name): [str(default)] for name in SCRIPTS
+    }
 
 
 def test_with_a_profile_force_adds_the_user_form_to_it(env, profile, monkeypatch):

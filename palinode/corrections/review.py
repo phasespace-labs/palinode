@@ -693,7 +693,7 @@ def preview_correction(
         if reason is None and candidate.get("rationale"):
             reason = str(candidate["rationale"])
         if project is None and candidate.get("project"):
-            project = str(candidate["project"])
+            project = _inferred_project(str(candidate["project"]))
 
     resolved_action = (action or (ACTION_SUPERSEDE if replacement else ACTION_RETIRE)).strip()
     if resolved_action not in ACTIONS:
@@ -859,13 +859,26 @@ def _candidates_for_hint(candidate: dict[str, Any] | None) -> list[dict[str, Any
     return [{"quoted_replaced_text": str(replaced)}]
 
 
+def _inferred_project(project: str) -> str | None:
+    """``project``, unless it is a placeholder (``repo``, ``test``).
+
+    The save path refuses a placeholder ref, and a project the caller did not
+    pass must not make their correction fail: an inferred placeholder is no
+    project at all. One the caller passes is theirs, and the save judges it.
+    """
+    from palinode.core.placeholder_refs import is_placeholder_ref
+
+    ref = project if project.startswith("project/") else f"project/{project}"
+    return None if is_placeholder_ref(ref) else project
+
+
 def _project_of(metadata: dict[str, Any]) -> str | None:
     for entity in metadata.get("entities") or []:
         text = str(entity)
-        if text.startswith("project/"):
+        if text.startswith("project/") and _inferred_project(text):
             return text.removeprefix("project/")
     scope = metadata.get("scope")
-    if isinstance(scope, str) and scope.startswith("project/"):
+    if isinstance(scope, str) and scope.startswith("project/") and _inferred_project(scope):
         return scope.removeprefix("project/")
     return None
 

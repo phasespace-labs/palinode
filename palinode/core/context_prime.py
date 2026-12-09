@@ -1,11 +1,11 @@
 """Session-start context digest (ADR-012 Layer 4; the /context/prime core).
 
 One bounded, deterministic digest of "what should a fresh session know":
-the resolved project scope, `core: true` memories, recently-modified
-decisions, open action items, and the most recent project snapshots (the
-`/wrap` "pick up where you left off" notes) — built from frontmatter reads
-only (no embeds, no LLM, no network), so it is safe on the session cold-start
-path.
+the resolved project scope, `core: true` memories, the active projects,
+recently-modified decisions, open action items, and the most recent project
+snapshots (the `/wrap` "pick up where you left off" notes) — built from
+frontmatter reads only (no embeds, no LLM, no network), so it is safe on the
+session cold-start path.
 
 Every row is selected and qualified through :mod:`palinode.core.lifecycle`,
 the eligibility classifier the consolidation runner also uses: a retired
@@ -37,7 +37,6 @@ project's records never fill the empty sections.
 """
 from __future__ import annotations
 
-import glob
 import os
 import re
 import subprocess
@@ -47,13 +46,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from palinode.core.active_projects import derive as derive_active_projects
+from palinode.core.active_projects import scan_store
+from palinode.core.active_projects import summary_line as active_summary_line
 from palinode.core.agent_directed import withhold_agent_directed
 from palinode.core.config import config
-from palinode.core.core_review import latest_report_pointer
+from palinode.core.core_review import latest_lapse_report, latest_report_pointer
 from palinode.core.expiry import core_has_expired
 from palinode.core.layer_logs import is_layer_log
-from palinode.core.project_record import is_project_record
+from palinode.core.project_record import is_record_or_index
 from palinode.core.lifecycle import Eligibility, eligibility, order_key
+from palinode.core.placeholder_refs import is_placeholder_ref
 from palinode.core.packing import (
     KIND_ASSERTION,
     KIND_CONFLICT,
@@ -76,6 +79,13 @@ MAX_OPEN_ACTION_ITEMS = 5
 #: Snapshots accrete fast (one per /wrap), so keep this tight — a fresh
 #: session wants the last couple of "where I left off" notes, not a history.
 MAX_RECENT_SNAPSHOTS = 3
+#: The derived Projects section, most recently written first. Enough for a
+#: busy maintainer's active list while keeping the section one screen long.
+MAX_ACTIVE_PROJECTS = 15
+#: The ``source`` a compaction checkpoint is saved under (the PostCompact
+#: hook's ``palinode-post-compact.sh``). Claude Code is the one harness with a
+#: post-compaction hook today.
+COMPACTION_CHECKPOINT_SOURCE = "claude-code-compaction"
 #: Hard cap on any single digest line (title + description).
 MAX_LINE_CHARS = 200
 #: Row keys a qualified record carries in addition to ``file`` and ``summary``.
@@ -207,19 +217,42 @@ def _project_slug(name: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip().lower())).strip("-")
 
 
-def _git_output(cwd: str, *args: str) -> str | None:
+def _git(cwd: str, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run git on ``cwd`` here; None when git cannot run at all."""
     # Ignore inherited repository/config overrides: the supplied directory is
     # the identity being inspected. These commands never contact a remote.
+    # LC_ALL=C keeps git's error text matchable (``_not_a_repository``).
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
     try:
-        result = subprocess.run(
+        return subprocess.run(
             ["git", "-C", cwd, *args], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=1, env=env, check=False,
         )
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _git_output(cwd: str, *args: str) -> str | None:
+    result = _git(cwd, *args)
+    return result.stdout.strip() if result is not None and result.returncode == 0 else None
+
+
+def _not_a_repository(cwd: str) -> bool:
+    """Whether this server can see ``cwd`` and git says no repository holds it.
+
+    False whenever that cannot be established: the directory is not here (a
+    client on another machine), git cannot run, or git fails for another
+    reason (a repository owned by another user is still a repository).
+    """
+    if not os.path.isdir(cwd):
+        return False
+    result = _git(cwd, "rev-parse", "--git-dir")
+    return (
+        result is not None
+        and result.returncode != 0
+        and "not a git repository" in result.stderr
+    )
 
 
 def _repository_names(cwd: str) -> list[tuple[str, str]]:
@@ -303,29 +336,110 @@ def resolve_context(cwd: str | None = None, project: str | None = None) -> Proje
     return ProjectResolution(None, "none")
 
 
+def capture_resolution(
+    resolution: ProjectResolution, cwd: str | None, *, git_identity: bool | None = None,
+) -> ProjectResolution:
+    """The project an automatic capture records, given the shared resolution.
+
+    Every write-side caller (the ``/controls/check`` capture action and an
+    automatic ``/session-end``) passes its :func:`resolve_context` result
+    through here; nothing on the read side does, so a session's recall scope
+    is unchanged by it.
+
+    It changes one case. A resolution that fell back to the directory's own
+    name (``cwd_basename``) is dropped when that directory has no git
+    identity: the client says so (``git_identity`` False, which the
+    capture hooks send), or the client says nothing and this server can see
+    the directory and git finds no repository there. The capture is then
+    saved under no project, as a session with no project already is, instead
+    of minting a ``project/`` slug from a sandbox or scratch directory's name.
+
+    Any other basis stands: a per-call project, ``PALINODE_PROJECT``,
+    ``project_map`` and git inference all resolve before the basename
+    fallback is reached. So does the basename when the directory has git
+    identity, which is how a server on another machine names the repository
+    root a hook sends it.
+    """
+    resolution = _no_placeholder_capture(resolution)
+    if resolution.basis != "cwd_basename" or not cwd:
+        return resolution
+    if git_identity is False or (git_identity is None and _not_a_repository(cwd)):
+        return ProjectResolution(None, "none")
+    return resolution
+
+
+def _no_placeholder_capture(resolution: ProjectResolution) -> ProjectResolution:
+    """A capture never records a placeholder project (``project/repo``, ...).
+
+    The save path refuses a placeholder ref, so a checkpoint saved under one
+    would be refused and lost: a review tree checked out into a directory
+    named ``repo`` resolves to ``project/repo``, whatever its basis. It is
+    recorded under no project instead, as ``/session-end`` already saves such
+    a note untagged. A placeholder the store's alias file groups under a real
+    project never reaches here: resolution has already canonicalized it.
+    """
+    if resolution.project and is_placeholder_ref(resolution.project):
+        return ProjectResolution(None, "none")
+    return resolution
+
+
+def resolve_capture_context(
+    cwd: str | None = None, project: str | None = None, *, git_identity: bool | None = None,
+) -> ProjectResolution:
+    """:func:`resolve_context` for an automatic capture's write; see :func:`capture_resolution`."""
+    return capture_resolution(
+        resolve_context(cwd=cwd, project=project), cwd, git_identity=git_identity,
+    )
+
+
 def resolve_project(cwd: str | None = None, project: str | None = None) -> str | None:
     """Compatibility scalar view of the common resolver."""
     return resolve_context(cwd=cwd, project=project).project
 
 
-def _scan_memories(base_dir: str) -> list[dict[str, Any]]:
+def _scan_memories(
+    base_dir: str, skip: frozenset[str] = SKIP_FOR_DIGEST,
+) -> list[dict[str, Any]]:
     """Frontmatter scan of the memory dir (skip-dirs excluded), mtime attached."""
-    from palinode.core import parser
+    return scan_store(base_dir, skip)
 
-    out: list[dict[str, Any]] = []
-    for filepath in glob.glob(os.path.join(base_dir, "**/*.md"), recursive=True):
-        rel = os.path.relpath(filepath, base_dir)
-        if is_skipped_path(rel, SKIP_FOR_DIGEST):
-            continue
-        try:
-            with open(filepath, encoding="utf-8") as f:
-                meta, _ = parser.parse_frontmatter(f.read())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(meta, dict):
-            continue
-        out.append({"file": rel, "meta": meta, "mtime": os.path.getmtime(filepath)})
-    return out
+
+def _active_projects(
+    scanned: list[dict[str, Any]],
+    *,
+    scope_chain: Any | None,
+    now: datetime | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The Projects section's rows, and where they came from.
+
+    Global, like core memories: the list of what is active is orientation for
+    every session, whatever project it resolved. Project isolation therefore
+    does not apply to it; access control does, so a private or restricted
+    record is never named to a session that cannot see it.
+
+    A current hand-written index (``record_kind: project-index``) wins: the
+    section is its one pointer row and the source is ``"index"``. Otherwise one
+    row per active project, pointing at its record (``"derived"``). The core
+    review offers the derived list as a diff against a hand index.
+    """
+    from palinode.core.scope import with_other_projects
+    from palinode.core.visibility import is_visible
+
+    chain = with_other_projects(scope_chain)
+    derived = derive_active_projects(
+        scanned,
+        now=now,
+        visible=lambda rel, meta: is_visible(chain, rel, metadata=meta),
+    )
+    if derived.hand_index is not None:
+        entry = next(m for m in scanned if m["file"].replace(os.sep, "/") == derived.hand_index)
+        row = _digest_row({**entry, "elig": eligibility(entry["meta"], path=entry["file"], now=now)})
+        return [row], "index"
+    rows = [
+        {"file": p.record, "summary": active_summary_line(p, derived.window_days)[:MAX_LINE_CHARS]}
+        for p in derived.active[:MAX_ACTIVE_PROJECTS]
+    ]
+    return rows, "derived" if rows else None
 
 
 def _digest_row(entry: dict[str, Any]) -> dict[str, Any]:
@@ -385,8 +499,9 @@ def _digest_line(row: dict[str, Any]) -> str:
 _SECTION_PRIORITIES: tuple[tuple[str, str, int], ...] = (
     ("recent_snapshots", "Recent snapshots", PRIORITY_ASSERTION),
     ("core_memories", "Core memories", PRIORITY_ASSERTION + 1),
-    ("recent_decisions", "Recent decisions", PRIORITY_ASSERTION + 2),
-    ("open_action_items", "Open action items", PRIORITY_ASSERTION + 3),
+    ("active_projects", "Projects", PRIORITY_ASSERTION + 2),
+    ("recent_decisions", "Recent decisions", PRIORITY_ASSERTION + 3),
+    ("open_action_items", "Open action items", PRIORITY_ASSERTION + 4),
 )
 
 
@@ -440,6 +555,54 @@ def _core_review_lines(digest: dict[str, Any]) -> list[str]:
     return [f"### {CORE_REVIEW_LABEL}", _digest_line(row)]
 
 
+#: The heading of the digest's one line about lapsed core memories.
+CORE_LAPSED_LABEL = "Lapsed core memories"
+
+
+def _core_lapsed_row(lapsed: list[str], base: str) -> dict[str, Any]:
+    """The lapsed line's row: the count, and the newest core review naming them.
+
+    ``file`` is that review, absent when none names any of them yet. The
+    memories themselves are not listed: one line is the budget, and the review
+    says what to do with each.
+    """
+    count = len(lapsed)
+    if count == 1:
+        head, them = "1 core memory in scope has lapsed (expires_at passed) and is", "it"
+    else:
+        head, them = f"{count} core memories in scope have lapsed (expires_at passed) and are", "them"
+    head += " no longer injected"
+    found = latest_lapse_report(lapsed, base)
+    if found is None:
+        return {
+            "count": count,
+            "summary": f"{head}; no core review names {them} yet: "
+                       f"`palinode review --core` lists {them}.",
+        }
+    report, named = found
+    if named < count:
+        them = f"{named} of them"
+    return {
+        "file": report,
+        "count": count,
+        "summary": f"{head}; this core review names {them}. "
+                   "Renew expires_at or set core: false.",
+    }
+
+
+def _core_lapsed_lines(digest: dict[str, Any]) -> list[str]:
+    """The lapsed line as rendered: a heading and one line, or nothing.
+
+    Scaffolding like the core review pointer, reserved before the rows are
+    packed, so the budget can never drop it.
+    """
+    row = digest.get("core_lapsed")
+    if not row:
+        return []
+    line = _digest_line(row) if row.get("file") else f"- {row['summary']}"
+    return [f"### {CORE_LAPSED_LABEL}", line]
+
+
 def _scaffold_cost(digest: dict[str, Any]) -> tuple[int, int]:
     """Chars and estimated tokens the rendering spends outside the rows.
 
@@ -451,6 +614,7 @@ def _scaffold_cost(digest: dict[str, Any]) -> tuple[int, int]:
     scaffold = [_digest_heading(digest)]
     scaffold += [f"### {label}" for key, label, _ in _SECTION_PRIORITIES if digest.get(key)]
     scaffold += _core_review_lines(digest)
+    scaffold += _core_lapsed_lines(digest)
     scaffold += ["", str(digest.get("_palinode_hint", PALINODE_HINT))]
     return (
         sum(len(line) + 1 for line in scaffold),
@@ -535,6 +699,20 @@ def _most_recent_first(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def _is_compaction_checkpoint(meta: dict[str, Any]) -> bool:
+    """Whether *meta* is a compaction checkpoint's, by its markers, not its filename.
+
+    The checkpoint hook saves under :data:`COMPACTION_CHECKPOINT_SOURCE` and
+    stamps ``compacted_at`` and ``compaction_trigger``. Any one marks it, so
+    the check does not rest on a ``source`` that a later re-save overwrites.
+    """
+    return (
+        meta.get("source") == COMPACTION_CHECKPOINT_SOURCE
+        or "compacted_at" in meta
+        or "compaction_trigger" in meta
+    )
+
+
 def _has_entity(meta: dict[str, Any], entity: str) -> bool:
     """Does ``meta`` name ``entity``? A project compares as recall isolation does.
 
@@ -592,7 +770,10 @@ def build_context_digest(
     """
     resolution = resolution or resolve_context(cwd=cwd, project=project)
     resolved = resolution.project
-    memories = _scan_memories(config.memory_dir)
+    # One scan of the whole store: the Projects section counts writes in
+    # daily/ and archive/ too, which every other section leaves out.
+    scanned = _scan_memories(config.memory_dir, skip=frozenset())
+    memories = [m for m in scanned if not is_skipped_path(m["file"], SKIP_FOR_DIGEST)]
     # Always route through the choke point; `meta` here is live frontmatter
     # (just parsed by _scan_memories), so this costs no extra read.
     from palinode.core.visibility import is_visible, withheld_as_other_project
@@ -616,10 +797,13 @@ def build_context_digest(
     # qualifiers into its row. Authority monotonicity for core memories is a
     # special case of this — `core_has_expired` is still consulted so the
     # lapse is reported once per process, as it is on the /list path.
+    lapsed: list[str] = []
     for m in memories:
         m["elig"] = eligibility(m["meta"], path=m["file"], now=now)
-        if m["meta"].get("core") is True:
-            core_has_expired(m["file"], m["meta"], now)
+        if m["meta"].get("core") is True and core_has_expired(m["file"], m["meta"], now):
+            # In scope (visible on the chain), and withheld below for its lapse,
+            # which nothing else at session start would say.
+            lapsed.append(m["file"])
     memories = [m for m in memories if m["elig"].usable]
 
     core = _most_recent_first([m for m in memories if m["meta"].get("core") is True])
@@ -658,7 +842,15 @@ def build_context_digest(
         # either. It is the project's living pointer, and session_end
         # refreshes it after every session, so whenever it isn't core it
         # would be the newest ProjectSnapshot and take the first slot ahead
-        # of the dated wrap notes this section exists to show.
+        # of the dated wrap notes this section exists to show. A project
+        # index (`record_kind: project-index`) is the same kind of living
+        # document for the set of active projects; it is never a snapshot,
+        # core or not, and whether or not it fits under the core cap.
+        #
+        # Nor is a compaction checkpoint. It is an unreviewed model summary
+        # of a session that was still running, saved as epistemic: inference,
+        # and a session resumes from the reviewed wrap note, not from it. It
+        # would otherwise crowd those notes out of their slots.
         #
         # A ProjectSnapshot flagged core: true satisfies both filters. It is
         # rendered once, under Core memories. Core is the stronger
@@ -672,10 +864,13 @@ def build_context_digest(
             m for m in scoped
             if m["meta"].get("type") == "ProjectSnapshot"
             and not is_layer_log(m["file"], m["meta"])
-            and not is_project_record(m["meta"])
+            and not is_record_or_index(m["meta"])
+            and not _is_compaction_checkpoint(m["meta"])
             and m["file"] not in core_files
         ]
         recent_snapshots = _most_recent_first(snapshots)[:MAX_RECENT_SNAPSHOTS]
+
+    active_rows, active_source = _active_projects(scanned, scope_chain=scope_chain, now=now)
 
     digest = {
         "project": resolved,
@@ -685,6 +880,10 @@ def build_context_digest(
         "recent_decisions": [_digest_row(m) for m in recent_decisions],
         "open_action_items": [_digest_row(m) for m in open_action_items],
         "recent_snapshots": [_digest_row(m) for m in recent_snapshots],
+        "active_projects": active_rows,
+        # "derived" (one row per active project), "index" (a hand-written
+        # project index wins, and is the one row), or None (no records).
+        "active_projects_source": active_source,
         "_palinode_hint": PALINODE_HINT,
         # Core memories tagged to another project that isolation left out;
         # always 0 for a digest with no project on its chain.
@@ -696,6 +895,10 @@ def build_context_digest(
     core_review = latest_report_pointer(config.memory_dir)
     if core_review is not None:
         digest["core_review"] = core_review
+    # Core memories in scope whose expires_at has passed: one line with the
+    # count and the newest core review naming them. Present only when one has.
+    if lapsed:
+        digest["core_lapsed"] = _core_lapsed_row(lapsed, config.memory_dir)
     # The count bounds above are the selection; the budget is the ceiling on
     # what the selection renders to. Both apply — the packer takes the already
     # bounded rows as its input rather than truncating a second time.
@@ -742,6 +945,7 @@ def format_context_digest(digest: dict[str, Any]) -> str:
         else:
             lines.append("(no memories in scope yet)")
     lines.extend(_core_review_lines(digest))
+    lines.extend(_core_lapsed_lines(digest))
     lines.append("")
     lines.append(digest.get("_palinode_hint", PALINODE_HINT))
     return "\n".join(lines)

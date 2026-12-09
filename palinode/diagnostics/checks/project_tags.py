@@ -9,11 +9,18 @@ repository) still has every unaliased spelling treated as another project,
 silently.
 
 This check lists the ``project/*`` tags carried by at least
-:data:`MIN_FILES` files that the operator's configuration does not cover:
-not a canonical ref or a member of a group in ``entity-aliases.yaml``, and
-not the target of a ``project_map`` entry. It is a warning — an unmapped tag may be a real,
-separate project — and it names the counts so the operator can decide which
-spellings belong together.
+:data:`MIN_FILES` files that the operator has not accounted for: not a
+canonical ref or a member of a group in ``entity-aliases.yaml``, not the
+target of a ``project_map`` entry, and not a project with a project record
+(``projects/<slug>.md`` written by ``palinode project init``). A record is
+the operator's statement that the tag is a project in its own right. It is a
+warning — an unmapped tag may be a real, separate project — and it names the
+counts so the operator can decide which spellings belong together.
+
+Placeholder refs (``project/repo``, ``project/test``, … see
+:mod:`palinode.core.placeholder_refs`) are not counted as unmapped: they name
+no project, so no alias or record is the fix. They are named on a line of
+their own, and ``palinode lint`` lists the files that carry them.
 
 ``fast``: one grouped query over the index's ``entities`` table, read-only.
 """
@@ -22,6 +29,11 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from palinode.core import parser
+from palinode.core.placeholder_refs import is_placeholder_ref
+from palinode.core.project_record import (
+    ProjectInitError, is_project_record, record_path, validate_slug,
+)
 from palinode.core.scope import alias_index, canonical_project
 from palinode.diagnostics.registry import register
 from palinode.diagnostics.types import CheckResult, DoctorContext
@@ -63,15 +75,65 @@ def covered_keys(config) -> set[str]:
     return covered
 
 
+def has_project_record(memory_dir: str | Path, ref: str) -> bool:
+    """Whether ``ref`` has a project record in the store.
+
+    ``ref`` is ``project/<slug>`` or the bare key :func:`canonical_project`
+    returns. Any other kind of ref, or a slug outside the record rules, has none.
+    """
+    key = ref.lower()
+    if key.startswith("project/"):
+        key = key[len("project/"):]
+    elif "/" in key:
+        return False
+    try:
+        slug = validate_slug(key)
+    except ProjectInitError:
+        return False
+    path = Path(memory_dir).expanduser() / record_path(slug)
+    try:
+        meta, _ = parser.parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    return is_project_record(meta)
+
+
 def unmapped_project_tags(config, counts: dict[str, int]) -> list[tuple[str, int]]:
-    """Tags with at least :data:`MIN_FILES` files that nothing configured covers."""
+    """Tags with at least :data:`MIN_FILES` files that nothing configured covers.
+
+    Placeholder refs are left out (see :func:`placeholder_tags`), and so is a
+    tag whose canonical project has a project record.
+    """
     index = alias_index()
     covered = covered_keys(config)
-    out = [
-        (tag, n) for tag, n in counts.items()
-        if n >= MIN_FILES and canonical_project(tag, index) not in covered
-    ]
+    memory_dir = getattr(config, "memory_dir", None)
+    out = []
+    for tag, n in counts.items():
+        if n < MIN_FILES or is_placeholder_ref(tag):
+            continue
+        canonical = canonical_project(tag, index)
+        if canonical in covered:
+            continue
+        if memory_dir and has_project_record(memory_dir, canonical):
+            continue
+        out.append((tag, n))
     return sorted(out, key=lambda item: (-item[1], item[0]))
+
+
+def placeholder_tags(counts: dict[str, int]) -> list[tuple[str, int]]:
+    """Placeholder ``project/*`` refs on at least :data:`MIN_FILES` files."""
+    out = [(tag, n) for tag, n in counts.items() if n >= MIN_FILES and is_placeholder_ref(tag)]
+    return sorted(out, key=lambda item: (-item[1], item[0]))
+
+
+def _placeholder_note(counts: dict[str, int]) -> str:
+    found = placeholder_tags(counts)
+    if not found:
+        return ""
+    listed = ", ".join(f"{tag} ({n})" for tag, n in found)
+    return (
+        f"\nPlaceholder refs, not projects (`palinode lint` lists their files): {listed}"
+    )
 
 
 @register(tags=("fast",))
@@ -90,8 +152,8 @@ def project_tags_unmapped(ctx: DoctorContext) -> CheckResult:
         return CheckResult(
             name=NAME, severity="info", passed=True,
             message=(
-                f"Every project tag on {MIN_FILES}+ files is a configured project "
-                "or alias."
+                f"Every project tag on {MIN_FILES}+ files is a configured project, "
+                "an alias or a project with a record." + _placeholder_note(counts)
             ),
             tags=("fast",),
         )
@@ -103,14 +165,14 @@ def project_tags_unmapped(ctx: DoctorContext) -> CheckResult:
         name=NAME, severity="warn", passed=False,
         message=(
             "Fragmented or unmapped project tags: recall isolation will treat these "
-            f"as other projects — {listed}"
+            f"as other projects — {listed}" + _placeholder_note(counts)
         ),
         remediation=(
             "Group the spellings of one project in entity-aliases.yaml in the "
             "memory directory (`palinode aliases add project/<slug> <other "
             "project/ refs>`), or map the repository with context.project_map in "
-            "palinode.config.yaml. A tag that really is a separate project needs "
-            "nothing. See docs/ENTITY-ALIASES.md."
+            "palinode.config.yaml. A tag that really is a separate project gets a "
+            "record: `palinode project init <slug>`. See docs/ENTITY-ALIASES.md."
         ),
         tags=("fast",),
     )

@@ -221,3 +221,71 @@ def test_read_meta_still_returns_frontmatter_with_a_tier(memory_dir):
     data = res.json()
     assert data["frontmatter"]["name"] == "Alice"
     assert data["content"] == "Alice runs the deployment rota."
+
+
+# ── a heading-only hit still gets an abstract ────────────────────────────────
+
+
+def test_abstract_reads_description_before_canonical_question_and_lede():
+    meta = {"description": "Orbit shipped.", "canonical_question": "Did orbit ship?"}
+    assert abstract_for(meta, "Body text.") == "Orbit shipped."
+    # A summary still wins over the description.
+    assert abstract_for({**meta, "summary": "Hand summary."}, "Body text.") == "Hand summary."
+
+
+def test_abstract_of_a_heading_only_body_is_the_heading():
+    assert abstract_for({}, "# Orbit snapshot, written before compaction\n") == (
+        "Orbit snapshot, written before compaction"
+    )
+    assert abstract_for({}, "") == ""
+
+
+def test_search_tier_abstract_of_a_heading_only_chunk_uses_the_file_description():
+    rows = [{
+        "content": "# Orbit snapshot, written before compaction",
+        "metadata": {"description": "Orbit v1.2 shipped with green CI."},
+    }]
+    _apply_tier(rows, "abstract")
+    assert rows[0]["content"] == "Orbit v1.2 shipped with green CI."
+    assert rows[0]["snippet"] == rows[0]["content"]
+
+
+def test_search_tier_abstract_with_no_field_and_no_prose_is_the_heading():
+    rows = [{"content": "## Orbit snapshot", "metadata": {}}]
+    _apply_tier(rows, "abstract")
+    assert rows[0]["content"] == "Orbit snapshot"
+
+
+def test_core_search_abstract_of_a_heading_only_record(monkeypatch):
+    """End to end over a real index: the matched chunk is only a heading."""
+    from palinode.core import search as core_search
+    from palinode.core import store
+    from palinode.indexer.index_file import index_file
+
+    monkeypatch.setattr(config.search, "retrieval_mode", "lexical")
+    store.init_db()
+    root = config.memory_dir
+    os.makedirs(os.path.join(root, "projects"), exist_ok=True)
+    described = os.path.join(root, "projects", "orbit-snapshot.md")
+    with open(described, "w", encoding="utf-8") as f:
+        f.write(
+            "---\ntype: ProjectSnapshot\ncategory: projects\n"
+            "description: Orbit v1.2 shipped with green CI.\n---\n\n"
+            "# Orbit snapshot, written before compaction\n"
+        )
+    bare = os.path.join(root, "projects", "alpha-snapshot.md")
+    with open(bare, "w", encoding="utf-8") as f:
+        f.write("---\ntype: ProjectSnapshot\ncategory: projects\n---\n\n# Alpha snapshot\n")
+    assert index_file(described)["indexed"]
+    assert index_file(bare)["indexed"]
+
+    def abstract(query: str) -> str:
+        result = core_search.search(
+            core_search.SearchQuery(query=query, tier="abstract", threshold=0.0),
+            core_search.Caller(source="mcp", record=False),
+        )
+        assert result.rows, query
+        return result.rows[0]["snippet"]
+
+    assert abstract("orbit compaction") == "Orbit v1.2 shipped with green CI."
+    assert abstract("alpha") == "Alpha snapshot"

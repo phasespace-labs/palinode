@@ -70,6 +70,13 @@ export interface PalinodeConfig {
   minMessages: number;
   /** Explicit opt-in to transcript capture. */
   captureOn: boolean;
+  /**
+   * The project this client's captures are recorded under, when pinned: a
+   * slug or `project/<slug>` ref. Unset, the server resolves it from the
+   * repository the session ran in. Sent with the capture only; recall keeps
+   * its own scoping.
+   */
+  project?: string;
 }
 
 /**
@@ -171,6 +178,7 @@ export function configFromEnv(
     coreMaxChars: num(env, "PALINODE_HOOK_INJECT_MAX_CHARS", 4000),
     minMessages: num(env, "PALINODE_HOOK_MIN_MESSAGES", 3),
     captureOn: env.PALINODE_CAPTURE_ENABLED === "1",
+    project: env.PALINODE_PROJECT || undefined,
   };
   const defined = Object.fromEntries(
     Object.entries(overrides).filter(([, v]) => v !== undefined),
@@ -188,6 +196,19 @@ export async function apiJson(
   path: string,
   init?: { method?: string; body?: unknown; timeoutMs?: number },
 ): Promise<unknown | null> {
+  const res = await apiResponse(cfg, fetchFn, path, init);
+  return res?.json ?? null;
+}
+
+/** {@link apiJson} with the HTTP status kept, for a caller that must tell a
+ *  refused field (422) from any other failure. `null` when no response came
+ *  back at all; `json` is null on HTTP >= 400 or a body that is not JSON. */
+async function apiResponse(
+  cfg: PalinodeConfig,
+  fetchFn: FetchFn,
+  path: string,
+  init?: { method?: string; body?: unknown; timeoutMs?: number },
+): Promise<{ status: number; json: unknown | null } | null> {
   try {
     const headers: Record<string, string> = {};
     if (init?.body !== undefined) headers["Content-Type"] = "application/json";
@@ -201,14 +222,59 @@ export async function apiJson(
       // timeout every other call depends on.
       signal: AbortSignal.timeout(init?.timeoutMs ?? cfg.timeoutMs),
     });
-    if (!res.ok) return null;
-    return await res.json();
+    if (!res.ok) return { status: res.status, json: null };
+    try {
+      return { status: res.status, json: await res.json() };
+    } catch {
+      return { status: res.status, json: null };
+    }
   } catch {
     return null;
   }
 }
 
-const mainRootCache = new Map<string, string>();
+/** What git says about a session directory: see {@link gitScope}. */
+interface GitScope {
+  /** The main worktree root when the directory is in a repository, else the directory. */
+  root: string;
+  /** `false` when git reports the directory is in no repository; absent when it cannot tell. */
+  gitIdentity?: false;
+}
+
+const gitScopeCache = new Map<string, GitScope>();
+
+/**
+ * One `git rev-parse --git-common-dir` in `cwd`, read two ways.
+ *
+ * Success: the parent of the common dir (when it ends in `/.git`) is the main
+ * worktree's root, whose name is the repository's. Failure with git's own
+ * "not a git repository": the directory has no git identity, which a capture
+ * reports so the server records no project rather than one named after the
+ * directory. Anything else (no git, a slow git, a repository git refuses to
+ * read, a directory that is not there) claims nothing either way. `LC_ALL=C`
+ * keeps git's message matchable. Cached per cwd.
+ */
+function gitScope(cwd: string): GitScope {
+  const cached = gitScopeCache.get(cwd);
+  if (cached !== undefined) return cached;
+  let scope: GitScope = { root: cwd };
+  try {
+    const common = execFileSync(
+      "git",
+      ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      {
+        encoding: "utf8", timeout: 300, stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, LC_ALL: "C" },
+      },
+    ).trim();
+    if (common.endsWith("/.git")) scope = { root: common.slice(0, -"/.git".length) };
+  } catch (err) {
+    const stderr = String((err as { stderr?: unknown }).stderr ?? "");
+    if (stderr.includes("not a git repository")) scope = { root: cwd, gitIdentity: false };
+  }
+  gitScopeCache.set(cwd, scope);
+  return scope;
+}
 
 /**
  * The directory to send as the client's `cwd`: a linked git worktree's main
@@ -223,21 +289,7 @@ const mainRootCache = new Map<string, string>();
  */
 export function clientCwd(cwd: string): string {
   if (!cwd) return cwd;
-  const cached = mainRootCache.get(cwd);
-  if (cached !== undefined) return cached;
-  let out = cwd;
-  try {
-    const common = execFileSync(
-      "git",
-      ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { encoding: "utf8", timeout: 300, stdio: ["ignore", "pipe", "ignore"] },
-    ).trim();
-    if (common.endsWith("/.git")) out = common.slice(0, -"/.git".length);
-  } catch {
-    out = cwd;
-  }
-  mainRootCache.set(cwd, out);
-  return out;
+  return gitScope(cwd).root;
 }
 
 /** Metadata-only preflight; a missing or old controls service denies automation. */
@@ -820,16 +872,55 @@ export function buildSessionCapture(
   };
 }
 
-/** POST the capture; fail-open. Returns true when the API accepted it. */
+/**
+ * POST the capture; fail-open. Returns true when the API accepted it.
+ *
+ * Repository identity travels the way the Claude Code capture hooks send it,
+ * because a server on another machine cannot run git in the client's
+ * directory. The metadata-only preflight sends the main worktree's root as
+ * `cwd` (a linked worktree is named after its task, not its repository), the
+ * pinned project when one is set, and `git_identity: false` when git places
+ * the directory in no repository. The capture then carries the project that
+ * preflight resolved, or none, and keeps the directory the session ran in as
+ * its `cwd`.
+ *
+ * When that directory is not the root (a linked worktree), it is checked as
+ * well before any summary text is sent, so an exclusion that covers a
+ * worktree but not its repository stops the capture on the client.
+ */
 export async function postSessionCapture(
   payload: SessionCapturePayload,
   cfg: PalinodeConfig,
   fetchFn: FetchFn = fetch,
 ): Promise<boolean> {
-  if (!cfg.captureOn || !payload.cwd || !await automaticAllowed(cfg, "capture", payload.cwd, fetchFn)) return false;
-  const res = await apiJson(cfg, fetchFn, "/session-end", { body: { ...payload, automatic: true,
-    project: undefined } });
-  return res !== null;
+  if (!cfg.captureOn || !payload.cwd) return false;
+  const sessionCwd = payload.cwd;
+  const { root, gitIdentity } = gitScope(sessionCwd);
+  const pin = cfg.project?.replace(/^project\//, "") || undefined;
+  const identity = gitIdentity === false ? { git_identity: false } : {};
+  const timeoutMs = Math.min(cfg.timeoutMs, 250);
+  /** One metadata-only capture check for `cwd`: the decision when allowed, else null. */
+  const check = async (cwd: string): Promise<{ project?: unknown } | null> => {
+    const body = { action: "capture", cwd, ...(pin ? { project: pin } : {}), automatic: true };
+    let res = await apiResponse(cfg, fetchFn, "/controls/check", { body: { ...body, ...identity }, timeoutMs });
+    if (res?.status === 422 && gitIdentity === false) {
+      // An API older than 0.27.0 refuses the git_identity field. Ask it again
+      // without the field; it then resolves the directory as it always has.
+      res = await apiResponse(cfg, fetchFn, "/controls/check", { body, timeoutMs });
+    }
+    const decision = res?.json;
+    return decision && typeof decision === "object" &&
+      (decision as { allowed?: unknown }).allowed === true ? decision as { project?: unknown } : null;
+  };
+  const decision = await check(root);
+  if (!decision) return false;
+  if (sessionCwd !== root && !await check(sessionCwd)) return false;
+  const resolved = decision.project;
+  const project = typeof resolved === "string" && resolved ? resolved : undefined;
+  const posted = await apiJson(cfg, fetchFn, "/session-end", {
+    body: { ...payload, automatic: true, project, ...identity },
+  });
+  return posted !== null;
 }
 
 // ---------------------------------------------------------------------------

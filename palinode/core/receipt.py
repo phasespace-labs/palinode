@@ -815,7 +815,8 @@ def build_receipt(
 
 #: Digest sections whose rows are delivered records, in delivery order.
 _DIGEST_SECTIONS: tuple[str, ...] = (
-    "recent_snapshots", "core_memories", "recent_decisions", "open_action_items",
+    "recent_snapshots", "core_memories", "active_projects", "recent_decisions",
+    "open_action_items",
 )
 
 

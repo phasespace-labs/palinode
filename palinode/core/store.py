@@ -60,6 +60,7 @@ from palinode.core.ranker import (  # noqa: F401
     effective_importance,
     in_date_window,
     rank_hybrid,
+    window_stamp,
 )
 
 _store_logger = __import__('logging').getLogger("palinode.store")
@@ -1089,6 +1090,40 @@ def gc_orphaned_chunks(valid_paths: Collection[str]) -> tuple[int, int]:
 
     return len(orphan_rows), sum(chunk_count for _file_path, chunk_count in orphan_rows)
 
+def gc_orphaned_entities(valid_paths: Collection[str]) -> int:
+    """Delete entity rows whose source file is not in ``valid_paths``.
+
+    :func:`gc_orphaned_chunks` visits only paths that still have chunks, and
+    removes their entity rows on the way. An entity row whose file lost its
+    chunks some other way (a store moved from another host, an older delete
+    path that left ``entities`` behind) is never visited by it, so it stayed
+    forever: it counts toward every tag's file total (``palinode doctor``'s
+    ``project_tags_unmapped``, ``palinode aliases``) while search, which reads
+    ``chunks``, never returns it.
+
+    Args:
+        valid_paths: The complete set of valid markdown paths from the current
+            filesystem walk, in the same form the index stores them.
+
+    Returns:
+        The number of distinct file paths whose entity rows were removed.
+    """
+    valid_path_set = set(valid_paths)
+    db = get_db()
+    try:
+        paths = [
+            row["file_path"]
+            for row in db.execute("SELECT DISTINCT file_path FROM entities").fetchall()
+            if row["file_path"] not in valid_path_set
+        ]
+        for file_path in paths:
+            db.execute("DELETE FROM entities WHERE file_path = ?", (file_path,))
+        db.commit()
+    finally:
+        db.close()
+    return len(paths)
+
+
 def rebuild_fts() -> int:
     """Rebuild the FTS5 index from scratch.
 
@@ -1207,7 +1242,7 @@ def search(query_embedding: list[float], category: str | None = None,
             continue
 
         if (date_after or date_before) and not in_date_window(
-            meta.get("last_updated", row["created_at"]), date_after, date_before
+            window_stamp(meta, row["created_at"]), date_after, date_before
         ):
             continue
 
@@ -2022,7 +2057,8 @@ def list_recent(
             None or empty list = no filter.
         category: Filter by directory category (people, projects, etc.).
         date_after/date_before: ISO-8601 inclusive bounds against
-            `metadata.last_updated` (falls back to `chunks.created_at`).
+            `metadata.last_updated`, else `metadata.created_at`, else
+            `chunks.created_at` (``ranker.window_stamp``).
             Compared as instants (see ``ranker.parse_iso_utc``): offsets are
             honoured, a value without one is UTC, and a bare-date
             ``date_before`` covers that whole day.
@@ -2069,7 +2105,7 @@ def list_recent(
         if _excluded_by_kind(meta, kind_exclude_list):
             continue
         if (date_after or date_before) and not in_date_window(
-            meta.get("last_updated", row["created_at"]), date_after, date_before
+            window_stamp(meta, row["created_at"]), date_after, date_before
         ):
             continue
         list_entry: dict[str, Any] = {

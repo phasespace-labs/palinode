@@ -973,6 +973,12 @@ default `~/.codex`, and under the project's `.codex/`), and in the project's Cur
 hooks up to what this release ships. Each harness's registrations are defined once,
 in `palinode/hooks/`, and these rules come from those definitions.
 
+Run from your home directory with `CLAUDE_CONFIG_DIR` set, `~/.claude/settings.json`
+is checked too, after `$CLAUDE_CONFIG_DIR/settings.json`: sessions started there read
+it as their project settings, and sessions without the variable as their user
+settings. Its scripts are refreshed, and its registrations follow the user file's
+rules below.
+
 **Scripts.** Each palinode script a registration runs is compared with the packaged
 copy. A copy that matches some palinode release is replaced, and the old one kept
 beside it as `<name>.bak-<YYYYMMDD-HHMMSS>`. A copy that matches no palinode release
@@ -1485,11 +1491,17 @@ palinode prime [OPTIONS]
 ```
 
 Show the session-start context digest for a project: recent project snapshots,
-core memories, recent decisions, and open action items for the resolved scope.
+core memories, the active projects, recent decisions, and open action items for
+the resolved scope. The Projects section is one line per active project, with
+its record's path and its writes in the last `context.project_activity_days`
+days (60), or the pointer to a hand-written project index when one is current
+(see [PROGRAM.md § Active projects](../PROGRAM.md#active-projects)).
 It is the same digest the SessionStart hook warms and the MCP `session_init`
 tool returns, so it is the quickest way to see what an agent will be handed.
 Retired memories (archived, superseded, deprecated, retracted or expired) never
-appear; a row in open conflict, resting on a retired source, or carrying a
+appear. A core memory in scope that has expired is counted on one `### Lapsed
+core memories` line instead, with the newest core review that lists it
+(`core_lapsed` on the JSON output). A row in open conflict, resting on a retired source, or carrying a
 declared epistemic marker says so inline (`[⚠ contradicts: … | ⚠ stale
 backing: … | epistemic: …]`), and the same fields are keys on the JSON output.
 Scope resolution and the phases of session recall are in
@@ -2058,7 +2070,7 @@ store. Filters narrow by directory, type, priority, date, and recency;
 | `--limit INTEGER` | 3 | Number of results |
 | `--category [people\|projects\|decisions\|insights\|research]` | all | Filter by memory directory |
 | `--threshold FLOAT` | from config | Similarity threshold 0.0–1.0; higher is stricter |
-| `--since-days INTEGER` | none | Only memories created/updated in the last N days |
+| `--since-days INTEGER` | none | Only memories updated in the last N days, by `last_updated`, else `created_at`. A memory with neither is left out, and the output says how many were |
 | `--types TYPE` | all | Filter by memory type; repeatable |
 | `--where KEY=VALUE` | none | Only memories whose frontmatter has `KEY` equal to `VALUE`; repeatable, all must match (as for `palinode list`) |
 | `--min-priority INTEGER` | none | Only memories with priority ≥ N (missing counts as 3) |

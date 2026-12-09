@@ -353,6 +353,13 @@ def search(
                 )
                 if other:
                     console.print("[yellow]" + escape(other) + "[/yellow]")
+                from palinode.core.scoring import describe_undated_withheld
+
+                undated = describe_undated_withheld(
+                    receipt["retrieval"].get("undated_withheld"),
+                )
+                if undated:
+                    console.print("[yellow]" + escape(undated) + "[/yellow]")
             if not results:
                 if receipt and receipt.get("retrieval"):
                     from palinode.core.scoring import describe_filter_exclusion

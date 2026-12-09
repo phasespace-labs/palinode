@@ -57,7 +57,7 @@ def inadmissible_kind(frontmatter_dict: dict[str, Any], *, rel_ref: str) -> str 
     A project index (``record_kind: project-index``) is the same for the set of
     active projects. Only the dated kinds are refused.
     """
-    from palinode.core.project_record import is_project_record
+    from palinode.core.project_record import is_record_or_index
 
     top = rel_ref.split("/", 1)[0]
     stem = rel_ref.rsplit("/", 1)[-1].removesuffix(".md")
@@ -67,8 +67,7 @@ def inadmissible_kind(frontmatter_dict: dict[str, Any], *, rel_ref: str) -> str 
         return "a session-end record is a dated note of one session"
     if (
         frontmatter_dict.get("type") == "ProjectSnapshot"
-        and not is_project_record(frontmatter_dict)
-        and frontmatter_dict.get("record_kind") != PROJECT_INDEX_KIND
+        and not is_record_or_index(frontmatter_dict)
     ):
         return (
             "a ProjectSnapshot is dated state; only a project record "

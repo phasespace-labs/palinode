@@ -173,8 +173,8 @@ case-insensitively, and the curated `entity-aliases.yaml` in the memory director
 (the same file entity lookup already uses) makes every member of a `project/`
 group count as its canonical project, both for the records' tags and for the
 request's resolved project. Stored tags are not rewritten. `palinode doctor`
-reports large project tags that neither that file nor a `project_map` entry
-covers (`project_tags_unmapped`).
+reports large project tags that neither that file, a `project_map` entry nor a
+project record covers (`project_tags_unmapped`).
 
 ## Injection budgets
 
@@ -191,6 +191,9 @@ context:
   core_gist_max_chars: 1500    # `palinode lint` flags core memories above this;
                                # a save setting core=true above it is refused
   core_default_ttl_days: 180   # expires_at stamped on a core save that gives none
+  project_activity_days: 60    # the digest's Projects section counts writes over
+                               # this window; the core review proposes pausing an
+                               # active project with none in it
 ```
 
 Tokens are estimated at 4 chars/token (an estimate, not a tokenizer); both caps

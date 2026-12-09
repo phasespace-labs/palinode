@@ -30,7 +30,7 @@ import re
 import shlex
 import tomllib
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -317,8 +317,9 @@ class HarnessSpec:
         registrations use the user form and need ``--force``, and a user file
         that is not inspected is not inspected under its project name either.
         A user file's :attr:`ConfigFile.default_path` counts as its path too, so
-        with ``CLAUDE_CONFIG_DIR`` set, ``~/.claude/settings.json`` is not walked
-        as the home directory's project file.
+        with ``CLAUDE_CONFIG_DIR`` set, ``~/.claude/settings.json`` is not taken
+        as the home directory's project file (:meth:`walked_config_files` walks
+        it under the user file's rules).
         """
         seen: set[str] = set()
         distinct = []
@@ -331,6 +332,35 @@ class HarnessSpec:
                 seen.add(os.path.realpath(config.default_path(home, project_dir)))
             distinct.append(config)
         return distinct
+
+    def walked_config_files(self, home: Path, project_dir: Path) -> list[ConfigFile]:
+        """The config files ``palinode hooks update`` and doctor walk.
+
+        :meth:`distinct_config_files`, plus one file it drops: run from the
+        home directory with ``CLAUDE_CONFIG_DIR`` set, ``~/.claude/settings.json``
+        is the home directory's project file, and its scripts still run in
+        sessions started there. It is walked after the user file it is the
+        default path of, under that user file's rules: sessions without the
+        variable read it as their user settings, so it is repaired to the
+        user form and a registration is added to it only with ``--force``.
+        """
+        distinct = self.distinct_config_files(home, project_dir)
+        walked: list[ConfigFile] = []
+        for config in distinct:
+            walked.append(config)
+            if config.default_path is None:
+                continue
+            key = os.path.realpath(config.default_path(home, project_dir))
+            if key == os.path.realpath(config.path(home, project_dir)):
+                continue
+            dropped = [
+                c for c in self.config_files
+                if not any(c is d for d in distinct)
+                and os.path.realpath(c.path(home, project_dir)) == key
+            ]
+            if dropped:
+                walked.append(replace(config, path=config.default_path, default_path=None))
+        return walked
 
     def init_config(self, home: Path, project_dir: Path) -> ConfigFile:
         """The config file ``palinode init`` writes for ``project_dir``, with its rules.
@@ -354,7 +384,7 @@ class HarnessSpec:
 
     def config_paths(self, home: Path, project_dir: Path, *, inspected_only: bool = True) -> list[Path]:
         return [
-            c.path(home, project_dir) for c in self.distinct_config_files(home, project_dir)
+            c.path(home, project_dir) for c in self.walked_config_files(home, project_dir)
             if c.inspected or not inspected_only
         ]
 

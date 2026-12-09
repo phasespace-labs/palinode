@@ -1,5 +1,5 @@
 #!/bin/bash
-# palinode-hook-version: 0.26.0
+# palinode-hook-version: 0.27.0
 # palinode-session-start.sh — warm + inject Palinode context on session start.
 #
 # Fires on Claude Code or Codex SessionStart (startup and /clear by default).
@@ -14,7 +14,11 @@
 #   them at the visibility choke point, so another project's core memories
 #   and retired, private or restricted ones never reach this session. When the
 #   weekly core review proposed something, the digest's one-line pointer to
-#   that report is injected too.
+#   that report is injected too, and so is the digest's Projects section (the
+#   active projects, or the pointer to a hand-written project index), after
+#   the core list. When a core memory in scope has lapsed (its expires_at
+#   passed, so it is no longer in the core list), one line says how many and
+#   names the newest core review that lists them.
 #
 # Fail-silent by design — never block session start. API down → no output,
 # exit 0. The agent-side pull path (palinode_search) is unaffected either way.
@@ -156,7 +160,26 @@ REVIEW=$(echo "$PRIME_JSON" | jq -r '
     "- [" + .core_review.file + "] " + (.core_review.summary // "")
   else empty end' 2>/dev/null) || REVIEW=""
 
-if [ -z "$DIGEST" ] && [ -z "$REVIEW" ]; then
+# The digest's one line about lapsed core memories: how many in scope have
+# passed their expires_at, and the newest core review naming them when one
+# does. Above the core list, like the review pointer, so the cap never cuts it.
+LAPSED=$(echo "$PRIME_JSON" | jq -r '
+  if (.core_lapsed | type) == "object" and (.core_lapsed.summary // "") != "" then
+    "- " + (if (.core_lapsed.file // "") != "" then "[" + .core_lapsed.file + "] " else "" end)
+      + .core_lapsed.summary
+  else empty end' 2>/dev/null) || LAPSED=""
+
+# The digest's Projects section: one line per active project, pointing at its
+# record, or the one pointer to a hand-written index. The server bounds it.
+# After the core list, as the digest renders it, so the size cap below takes
+# project lines before core memories.
+PROJECTS=$(echo "$PRIME_JSON" | jq -r '
+  (.active_projects // []) as $rows
+  | if ($rows | type) == "array" and ($rows | length) > 0 then
+      $rows | map("- [" + .file + "] " + (.summary // "")) | join("\n")
+    else empty end' 2>/dev/null) || PROJECTS=""
+
+if [ -z "$DIGEST" ] && [ -z "$REVIEW" ] && [ -z "$LAPSED" ] && [ -z "$PROJECTS" ]; then
   exit 0
 fi
 
@@ -174,11 +197,25 @@ Core review (advisory):
 ${REVIEW}"
 fi
 
+if [ -n "$LAPSED" ]; then
+  CONTEXT="${CONTEXT}
+
+Lapsed core memories:
+${LAPSED}"
+fi
+
 if [ -n "$DIGEST" ]; then
   CONTEXT="${CONTEXT}
 
 Core memories:
 ${DIGEST}"
+fi
+
+if [ -n "$PROJECTS" ]; then
+  CONTEXT="${CONTEXT}
+
+Projects:
+${PROJECTS}"
 fi
 
 # Bound total size so a pathological store can't flood the context window.

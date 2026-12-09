@@ -236,6 +236,23 @@ def split_other_projects(
     return own, other
 
 
+def describe_undated_withheld(withheld: int | None) -> str:
+    """The line a date-windowed delivery adds when it left undated records out.
+
+    A record with neither ``last_updated`` nor ``created_at`` cannot be shown
+    to fall inside a ``since_days`` / ``date_after`` / ``date_before`` window,
+    so the window leaves it out; this says how many, so the reader does not
+    take the window for the whole store. Empty when there were none.
+    """
+    if not withheld or withheld < 1:
+        return ""
+    noun = "record" if withheld == 1 else "records"
+    return (
+        f"{withheld} undated {noun} withheld by the date window "
+        "(no last_updated or created_at)."
+    )
+
+
 def describe_other_projects_withheld(
     withheld: int | None, *, delivered: int, project: str | None,
     human: bool = False,

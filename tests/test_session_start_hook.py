@@ -168,6 +168,73 @@ def test_the_core_review_pointer_is_injected_with_no_core_memories(tmp_path):
     assert "Core memories:" not in ctx
 
 
+_LAPSED = {
+    "file": "logs/core-review-2026-11-29.md",
+    "count": 1,
+    "summary": "1 core memory in scope has lapsed (expires_at passed) and is no longer "
+               "injected; this core review names it. Renew expires_at or set core: false.",
+}
+
+
+def test_injects_the_lapsed_line_above_the_core_list(tmp_path):
+    proc, _ = _run_hook(tmp_path, prime_extra={"core_review": _CORE_REVIEW,
+                                               "core_lapsed": _LAPSED})
+    ctx = _context_of(proc)
+    line = f"- [{_LAPSED['file']}] {_LAPSED['summary']}"
+    assert f"Lapsed core memories:\n{line}" in ctx
+    assert ctx.index("Core review (advisory):") < ctx.index(line) < ctx.index("Core memories:")
+
+
+def test_the_lapsed_line_survives_the_size_cap(tmp_path):
+    full, _ = _run_hook(tmp_path / "full", prime_extra={"core_lapsed": _LAPSED})
+    cap = _context_of(full).index("Core memories:") + len("Core memories:")
+    proc, _ = _run_hook(tmp_path / "capped", prime_extra={"core_lapsed": _LAPSED},
+                        env={"PALINODE_HOOK_INJECT_MAX_CHARS": str(cap)})
+    ctx = _context_of(proc)
+    assert _LAPSED["summary"] in ctx
+    assert "adopt-rrf" not in ctx
+
+
+def test_the_lapsed_line_is_injected_with_no_core_memories(tmp_path):
+    # The one lapsed memory was the only core memory: the line is all there is.
+    proc, _ = _run_hook(tmp_path, core_list=[], prime_extra={"core_lapsed": _LAPSED})
+    ctx = _context_of(proc)
+    assert f"- [{_LAPSED['file']}] 1 core memory in scope has lapsed" in ctx
+    assert "Core memories:" not in ctx
+
+
+def test_a_lapsed_line_with_no_review_has_no_pointer(tmp_path):
+    row = {"count": 2, "summary": "2 core memories in scope have lapsed (expires_at passed)"}
+    proc, _ = _run_hook(tmp_path, core_list=[], prime_extra={"core_lapsed": row})
+    assert f"Lapsed core memories:\n- {row['summary']}" in _context_of(proc)
+
+
+def test_no_lapsed_line_without_the_key(tmp_path):
+    proc, _ = _run_hook(tmp_path)
+    assert "Lapsed core memories" not in _context_of(proc)
+
+
+_PROJECTS = [
+    {"file": "projects/orbit.md", "summary": "orbit — 3 writes in 60 days, last 2026-12-06"},
+    {"file": "projects/alpha.md", "summary": "alpha — no writes in 60 days, last 2026-09-01"},
+]
+
+
+def test_injects_the_projects_section_after_the_core_list(tmp_path):
+    proc, _ = _run_hook(tmp_path, prime_extra={"active_projects": _PROJECTS})
+    ctx = _context_of(proc)
+    lines = "\n".join(f"- [{r['file']}] {r['summary']}" for r in _PROJECTS)
+    assert f"Projects:\n{lines}" in ctx
+    assert ctx.index("Core memories:") < ctx.index("Projects:")
+
+
+def test_the_projects_section_is_injected_with_no_core_memories(tmp_path):
+    proc, _ = _run_hook(tmp_path, core_list=[], prime_extra={"active_projects": _PROJECTS[:1]})
+    ctx = _context_of(proc)
+    assert "- [projects/orbit.md] orbit — 3 writes" in ctx
+    assert "Core memories:" not in ctx
+
+
 def test_injects_only_the_scoped_digest_never_the_unscoped_list(tmp_path):
     """The stub would still answer /list with another project's core memory."""
     proc, curl_called = _run_hook(tmp_path)

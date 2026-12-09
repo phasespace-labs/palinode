@@ -66,6 +66,7 @@ def test_single_reindex_succeeds(client):
     with (
         mock.patch("glob.glob", return_value=[]),
         mock.patch("palinode.core.store.gc_orphaned_chunks", return_value=(0, 0)),
+        mock.patch("palinode.core.store.gc_orphaned_entities", return_value=0),
         mock.patch("palinode.core.store.rebuild_fts", return_value=0),
     ):
         resp = client.post("/reindex")
@@ -138,6 +139,7 @@ def test_concurrent_calls_one_wins_one_loses(client):
             new=_slow_process,
         ),
         mock.patch("palinode.core.store.gc_orphaned_chunks", return_value=(0, 0)),
+        mock.patch("palinode.core.store.gc_orphaned_entities", return_value=0),
         mock.patch("palinode.core.store.rebuild_fts", return_value=0),
     ):
         for thread in threads:
@@ -179,6 +181,7 @@ def test_health_responds_while_reindex_runs(client):
             new=_slow_process,
         ),
         mock.patch("palinode.core.store.gc_orphaned_chunks", return_value=(0, 0)),
+        mock.patch("palinode.core.store.gc_orphaned_entities", return_value=0),
         mock.patch("palinode.core.store.rebuild_fts", return_value=0),
         mock.patch("httpx.get"),
     ):
@@ -201,6 +204,7 @@ def test_reindex_state_resets_after_completion(client):
     with (
         mock.patch("glob.glob", return_value=[]),
         mock.patch("palinode.core.store.gc_orphaned_chunks", return_value=(0, 0)),
+        mock.patch("palinode.core.store.gc_orphaned_entities", return_value=0),
         mock.patch("palinode.core.store.rebuild_fts", return_value=0),
     ):
         resp = client.post("/reindex")
@@ -237,6 +241,7 @@ def test_reindex_state_tracks_progress(tmp_path, monkeypatch):
             return_value=True,
         ),
         mock.patch("palinode.core.store.gc_orphaned_chunks", return_value=(1, 2)),
+        mock.patch("palinode.core.store.gc_orphaned_entities", return_value=3),
         mock.patch("palinode.core.store.rebuild_fts", return_value=0),
     ):
         resp = c.post("/reindex")
@@ -244,6 +249,7 @@ def test_reindex_state_tracks_progress(tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["gc_paths_removed"] == 1
     assert resp.json()["gc_chunks_removed"] == 2
+    assert resp.json()["gc_entity_paths_removed"] == 3
     # During processing, running should have been True
     assert any(s["running"] for s in state_snapshots)
     # total_files should have been set before the loop

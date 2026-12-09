@@ -77,7 +77,8 @@ def hooks_update(dry_run: bool, project_dir: Path | None, force: bool, fmt: str 
     .claude/settings.json and .claude/settings.local.json, in Codex's
     hooks.json and config.toml (user $CODEX_HOME or ~/.codex, and the
     project's .codex/), and in the project's .cursor/hooks.json and
-    .agents/hooks.json, and replaces each stale copy with the one this palinode
+    .agents/hooks.json (run from your home directory with CLAUDE_CONFIG_DIR
+    set, ~/.claude/settings.json too), and replaces each stale copy with the one this palinode
     release ships, keeping the old one as <name>.bak-<timestamp> beside it. A hook registered but absent is
     installed. A copy matching no palinode release is someone's edit: it is
     reported and replaced only with --force. Hooks that are not palinode's

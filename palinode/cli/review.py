@@ -91,6 +91,26 @@ def _render_core(data, scope, summary):
             f"    [dim]{escape(op.get('reason', ''))}[/dim]",
             highlight=False,
         )
+    # Status changes for project records, from the derived active-projects index.
+    project_ops = data.get("project_proposals", [])
+    if project_ops:
+        console.print(f"\n[bold cyan]Project status ({len(project_ops)})[/bold cyan]")
+    for op in project_ops:
+        console.print(
+            f"  [cyan]{op['op']}[/cyan] {escape(op.get('file', ''))} "
+            f"({escape(op.get('project', ''))})\n"
+            f"    [dim]{escape(op.get('reason', ''))}[/dim]",
+            highlight=False,
+        )
+    from palinode.core.active_projects import diff_lines
+
+    diff = (data.get("projects") or {}).get("index_diff")
+    differences = diff_lines(diff) if diff else []
+    if differences:
+        index = escape(data["projects"]["hand_index"])
+        console.print(f"\n[bold cyan]Project index[/bold cyan] [dim]{index} is hand-written and wins[/dim]")
+        for line in differences:
+            console.print(f"  {escape(line)}", highlight=False)
 
 
 def _section(items, title, render):

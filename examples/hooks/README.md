@@ -162,7 +162,9 @@ summary through `POST /save`:
   applied to that session only.
 
 It writes no daily note, status line or session-end entry, and the checkpoint is
-not core memory. It passes the same capture controls as the SessionEnd hook
+not core memory. Nor is it a recent snapshot: the session-start digest leaves
+it out of Recent snapshots, so a new session resumes from a reviewed wrap note
+and the checkpoint stays a backup you can search for. It passes the same capture controls as the SessionEnd hook
 first, and does nothing when capture is paused or the project or path is
 excluded. It is registered `async`, so the next turn does not wait for it.
 

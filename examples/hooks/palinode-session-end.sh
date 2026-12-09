@@ -1,5 +1,5 @@
 #!/bin/bash
-# palinode-hook-version: 0.25.0
+# palinode-hook-version: 0.27.0
 # palinode-session-end.sh — Auto-capture Claude Code and Codex sessions to Palinode.
 #
 # Fires on SessionEnd (including /clear, logout, exit). Reads the transcript
@@ -44,20 +44,72 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
 SOURCE_REASON=$(echo "$INPUT" | jq -r '.source // .reason // "other"')
 
+# Repository identity, sent the way the session-start and per-prompt hooks
+# send it, so a capture lands in the project its session reads. A linked git
+# worktree (an agent's .claude/worktrees/<task>, a workspace beside the
+# repository) is named after its task, and a server on another machine cannot
+# run git here to find out which repository it is. Send the main worktree's
+# root instead: the parent of the shared git dir.
+#
+# A directory git places in no repository at all (a sandbox copy, a scratch
+# directory) has no identity to send. The hook says so (git_identity: false),
+# and the capture is saved under no project rather than one named after the
+# directory, unless PALINODE_PROJECT or the server's project_map names one.
+# Best effort and local-only: without git, nothing is claimed either way.
+SESSION_CWD="$CWD"
+GIT_IDENTITY=""
+if [ -n "$CWD" ] && command -v git >/dev/null 2>&1; then
+  COMMON_DIR=$(git -C "$CWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || COMMON_DIR=""
+  case "$COMMON_DIR" in
+    */.git) CWD="${COMMON_DIR%/.git}" ;;
+  esac
+  if [ -z "$COMMON_DIR" ] && [ -d "$CWD" ]; then
+    case "$(LC_ALL=C git -C "$CWD" rev-parse --git-dir 2>&1)" in
+      *"not a git repository"*) GIT_IDENTITY=false ;;
+    esac
+  fi
+fi
+# The server may be on another machine and cannot see this environment, so an
+# explicit PALINODE_PROJECT travels with the request, as on the recall hooks.
+CLIENT_PROJECT="${PALINODE_PROJECT:-}"
+CLIENT_PROJECT="${CLIENT_PROJECT#project/}"
+CLIENT_SCOPE=$(jq -n --arg cwd "$CWD" --arg project "$CLIENT_PROJECT" '
+  {cwd: $cwd} + (if $project != "" then {project: $project} else {} end)')
+
+control_check() {
+  curl -sS -f \
+    -X POST "${PALINODE_API}/controls/check" \
+    ${AUTH[@]+"${AUTH[@]}"} \
+    -H "Content-Type: application/json" \
+    -d "$1" \
+    --connect-timeout 2 \
+    --max-time "${HOOK_TIMEOUT}" 2>/dev/null
+}
+allowed() {
+  [ "$(echo "$1" | jq -r 'if .allowed == true then "yes" else "no" end' 2>/dev/null)" = "yes" ]
+}
+
 # This preflight intentionally precedes every transcript operation. A malformed
 # or unavailable response fails closed without emitting user content.
-CONTROL_PAYLOAD=$(jq -n \
-  --arg cwd "$CWD" --arg source_path "$TRANSCRIPT_PATH" \
-  '{action: "capture", cwd: $cwd, source_path: $source_path, automatic: true}')
-CONTROL=$(curl -sS -f \
-  -X POST "${PALINODE_API}/controls/check" \
-  ${AUTH[@]+"${AUTH[@]}"} \
-  -H "Content-Type: application/json" \
-  -d "$CONTROL_PAYLOAD" \
-  --connect-timeout 2 \
-  --max-time "${HOOK_TIMEOUT}" 2>/dev/null) || exit 0
-[ "$(echo "$CONTROL" | jq -r 'if .allowed == true then "yes" else "no" end' 2>/dev/null)" = "yes" ] || exit 0
+CONTROL_PAYLOAD=$(jq -n --argjson scope "$CLIENT_SCOPE" \
+  --arg source_path "$TRANSCRIPT_PATH" --arg git_identity "$GIT_IDENTITY" \
+  '{action: "capture", source_path: $source_path, automatic: true} + $scope
+   + (if $git_identity == "false" then {git_identity: false} else {} end)')
+if ! CONTROL=$(control_check "$CONTROL_PAYLOAD"); then
+  # An API older than 0.27.0 refuses the git_identity field. Ask it again
+  # without the field; it then resolves the directory as it always has.
+  [ "$GIT_IDENTITY" = "false" ] || exit 0
+  CONTROL=$(control_check "$(echo "$CONTROL_PAYLOAD" | jq -c 'del(.git_identity)')") || exit 0
+fi
+allowed "$CONTROL" || exit 0
 PROJECT=$(echo "$CONTROL" | jq -r '.project // empty' 2>/dev/null) || exit 0
+# The repository root is checked above. The directory the session ran in is
+# checked as well, so an exclusion that covers a worktree but not its
+# repository still stops the capture before the transcript is read.
+if [ "$SESSION_CWD" != "$CWD" ]; then
+  SESSION_CONTROL=$(control_check "$(echo "$CONTROL_PAYLOAD" | jq -c --arg cwd "$SESSION_CWD" '.cwd = $cwd')") || exit 0
+  allowed "$SESSION_CONTROL" || exit 0
+fi
 
 # Drop reasons we're not capturing. Word-boundary match on a space-padded
 # allowlist so substrings (e.g. "log" in "logout") don't false-positive.
@@ -197,17 +249,22 @@ if [ -n "$ENDING" ]; then
 Ending: ${ENDING}"
 fi
 
+# The project is the one the preflight resolved; none is sent when it resolved
+# none. `cwd` is the directory the session ran in, for the record.
 PAYLOAD=$(jq -n \
   --arg summary "$SUMMARY" \
   --arg project "$PROJECT" \
   --arg source "$CLIENT_SOURCE" \
-  --arg cwd "$CWD" \
+  --arg cwd "$SESSION_CWD" \
   --arg source_path "$TRANSCRIPT_PATH" \
   --arg session_id "$SESSION_ID" \
-  '{summary: $summary, project: $project, source: $source, cwd: $cwd,
+  --arg git_identity "$GIT_IDENTITY" \
+  '{summary: $summary, source: $source, cwd: $cwd,
     source_path: $source_path, session_id: $session_id,
     trigger: "session-end-hook", automatic: true,
-    decisions: [], blockers: []}')
+    decisions: [], blockers: []}
+   + (if $project != "" then {project: $project} else {} end)
+   + (if $git_identity == "false" then {git_identity: false} else {} end)')
 
 # Dry-run: print what would be POSTed and write nothing. Lets you verify the
 # hook wiring (reasons, triviality gate, payload shape) without touching the

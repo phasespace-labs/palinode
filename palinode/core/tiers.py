@@ -5,7 +5,8 @@ Three tiers, cheapest first:
 
 ``abstract``
     One short paragraph — the ``summary:`` frontmatter when the file has one,
-    else ``canonical_question:``, else the body's first paragraph. Capped at
+    else ``description:``, else ``canonical_question:``, else the body's first
+    paragraph, else its first heading. Capped at
     :attr:`~palinode.core.config.ReadConfig.abstract_max_chars`. Enough to
     decide whether a hit is worth opening.
 
@@ -66,22 +67,45 @@ def first_paragraph(body: str) -> str:
     return ""
 
 
+def first_heading(body: str) -> str:
+    """The text of the body's first markdown heading, without its ``#`` marks."""
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            text = stripped.lstrip("#").strip()
+            if text:
+                return text
+    return ""
+
+
+#: Frontmatter fields an abstract is read from, in order. ``description`` is
+#: the field auto-enrichment and most saves fill, so a record without a
+#: hand-written ``summary`` still has a one-line abstract.
+ABSTRACT_FIELDS: tuple[str, ...] = ("summary", "description", "canonical_question")
+
+
 def abstract_for(
     metadata: dict[str, Any] | None,
     body: str,
     *,
     max_chars: int | None = None,
 ) -> str:
-    """The cheapest useful view: summary, else canonical_question, else lede."""
+    """The cheapest useful view: a describing field, else the lede, else a heading.
+
+    The fields are :data:`ABSTRACT_FIELDS`, and for a search hit they are the
+    file's, so a hit on a heading-only section still gets its file's abstract.
+    With no field and no prose the heading is used rather than nothing: a label
+    says less than a paragraph, but an empty abstract says nothing at all.
+    """
     cap = config.read.abstract_max_chars if max_chars is None else max_chars
     metadata = metadata or {}
 
-    for key in ("summary", "canonical_question"):
+    for key in ABSTRACT_FIELDS:
         value = metadata.get(key)
         if isinstance(value, str) and value.strip():
             return _truncate(value, cap)
 
-    return _truncate(first_paragraph(body), cap)
+    return _truncate(first_paragraph(body) or first_heading(body), cap)
 
 
 def overview_for(

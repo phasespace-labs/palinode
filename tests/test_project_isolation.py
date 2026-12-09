@@ -587,6 +587,68 @@ def test_doctor_lists_an_unmapped_tag_until_it_is_covered(mem, monkeypatch):
     assert project_tags_unmapped(DoctorContext(config=config)).passed
 
 
+def test_doctor_counts_a_project_record_as_covered(mem, monkeypatch):
+    """A tag whose project has a record is the operator's own project, not a fragment."""
+    from palinode.diagnostics.checks.project_tags import MIN_FILES, project_tags_unmapped
+    from palinode.diagnostics.types import DoctorContext
+
+    monkeypatch.setattr(config.context, "project_map", {})
+    for i in range(MIN_FILES):
+        _write(mem, f"decisions/harbor-{i}.md", f"# Harbor {i}\n\nNote {i}.",
+               type="Decision", status="active", entities=["project/harbor"])
+        _write(mem, f"decisions/harbor-wt-{i}.md", f"# Harbor wt {i}\n\nNote {i}.",
+               type="Decision", status="active", entities=["project/harbor-wt"])
+    result = project_tags_unmapped(DoctorContext(config=config))
+    assert not result.passed
+    assert "project/harbor (" in result.message and "project/harbor-wt (" in result.message
+
+    # A plain file at the record's path is not a record...
+    _write(mem, "projects/harbor.md", "# Harbor\n\nNotes.", type="ProjectSnapshot",
+           status="active")
+    assert "project/harbor (" in project_tags_unmapped(DoctorContext(config=config)).message
+
+    # ...a project record is. Its aliases are covered through the canonical.
+    _write(mem, "projects/harbor.md", "# Harbor — project record\n\nWhat it is.",
+           type="ProjectSnapshot", status="active", record_kind="project-record")
+    result = project_tags_unmapped(DoctorContext(config=config))
+    assert "project/harbor (" not in result.message
+    assert "project/harbor-wt (" in result.message
+    _write_aliases(mem, {"project/harbor": ["project/harbor-wt"]})
+    assert project_tags_unmapped(DoctorContext(config=config)).passed
+
+
+def test_doctor_names_placeholder_refs_apart_from_unmapped_tags(mem, monkeypatch):
+    """A placeholder names no project: no alias fixes it, so it does not fail the check."""
+    from palinode.diagnostics.checks.project_tags import MIN_FILES, project_tags_unmapped
+    from palinode.diagnostics.types import DoctorContext
+
+    monkeypatch.setattr(config.context, "project_map", {})
+    for i in range(MIN_FILES):
+        _write(mem, f"projects/session-{i}.md", f"# Session {i}\n\nCaptured {i}.",
+               type="ProjectSnapshot", status="active", entities=["project/repo"])
+    result = project_tags_unmapped(DoctorContext(config=config))
+    assert result.passed
+    assert f"Placeholder refs, not projects (`palinode lint` lists their files): project/repo ({MIN_FILES})" in result.message
+
+    for i in range(MIN_FILES):
+        _write(mem, f"decisions/orbit-{i}.md", f"# Orbit {i}\n\nNote {i}.",
+               type="Decision", status="active", entities=["project/orbit"])
+    result = project_tags_unmapped(DoctorContext(config=config))
+    assert not result.passed
+    assert "as other projects — project/orbit (" in result.message
+    head = result.message.split("\n")[0]
+    assert "project/repo" not in head
+    assert "Placeholder refs" in result.message
+
+
+def test_doctor_ignores_a_record_path_outside_the_slug_rules(mem, monkeypatch):
+    from palinode.diagnostics.checks.project_tags import has_project_record
+
+    assert has_project_record(mem, "project/../people/someone") is False
+    assert has_project_record(mem, "person/harbor") is False
+    assert has_project_record(mem, "project/no-such-record") is False
+
+
 # ── the hooks send a linked worktree's main repository root ──────────────────
 
 

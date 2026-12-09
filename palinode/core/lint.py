@@ -14,6 +14,7 @@ from palinode.core import parser
 from palinode.core import revalidation
 from palinode.core import typed_links
 from palinode.core.packing import estimate_tokens
+from palinode.core.placeholder_refs import placeholders_in
 from palinode.core.ranker import parse_iso_utc
 from palinode.core.relative_dates import anchor_for, find_relative_dates
 from palinode.core.skip_dirs import SKIP_FOR_LINT, is_skipped_path
@@ -436,6 +437,10 @@ def run_lint_pass(*, file_paths: Collection[str] | None = None) -> dict[str, Any
     # Who licensed each core memory to act (PROGRAM.md § Core Memory Policy):
     # recorded when the writer supplied it, shown here, never enforced.
     core_authority: list[dict[str, Any]] = []
+    # Files already carrying a ref that names nobody in particular, which a
+    # save now refuses (palinode.core.placeholder_refs). Reported, never fixed:
+    # there is no subject to rewrite the ref to.
+    placeholder_refs: list[dict[str, Any]] = []
     core_count = 0
 
     now = datetime.now(timezone.utc)
@@ -550,6 +555,12 @@ def run_lint_pass(*, file_paths: Collection[str] | None = None) -> dict[str, Any
             if not has_entities and not is_referenced:
                 orphaned_files.append(path)
                 
+        # 2b. Placeholder refs.
+        _entities = meta.get("entities")
+        _placeholders = placeholders_in(_entities if isinstance(_entities, list) else [])
+        if _placeholders:
+            placeholder_refs.append({"file": path, "refs": _placeholders})
+
         # 3. Missing entities (non-daily files with empty entities list)
         if not path.startswith("daily/") and not meta.get("entities"):
             missing_entities.append(path)
@@ -783,6 +794,7 @@ def run_lint_pass(*, file_paths: Collection[str] | None = None) -> dict[str, Any
         # Refs that look like aliases of one another. Detection only — the
         # report is a question for a human, never an instruction to merge.
         "entity_aliases": check_entity_aliases(entity_references),
+        "placeholder_refs": placeholder_refs,
         "core_count": core_count,
         "core_authority": core_authority,
     }

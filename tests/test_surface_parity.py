@@ -626,7 +626,7 @@ def test_capture_controls_are_deliberately_api_only_hook_management_contract() -
         "capture_paused", "recall_paused", "excluded_projects", "excluded_paths",
     }
     assert _api_param_names("POST", "/controls/check") == {
-        "action", "cwd", "project", "source_path", "automatic",
+        "action", "cwd", "project", "source_path", "automatic", "git_identity",
     }
     assert {
         "controls status", "controls pause", "controls resume",

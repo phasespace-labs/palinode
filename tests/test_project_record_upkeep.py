@@ -89,6 +89,19 @@ def test_a_record_alone_is_no_target(notes):
     assert runner._target_file_for(_SLUG) is None
 
 
+def test_a_project_index_is_no_target(notes):
+    # An index under a project's name, with no status layer beside it: the
+    # one path by which consolidation could rewrite an index body.
+    _write(
+        notes, f"projects/{_SLUG}.md",
+        "---\ntype: ProjectSnapshot\nrecord_kind: project-index\n---\n\n"
+        "- alpha, active. <!-- fact:f-1 -->\n",
+    )
+
+    assert runner._resolve_target(_SLUG) == (None, runner.NO_DOCUMENT)
+    assert runner._target_file_for(_SLUG) is None
+
+
 def test_a_record_alone_is_skipped_with_the_init_remedy(notes, caplog):
     _record_only(notes)
     before = _record(notes).read_bytes()

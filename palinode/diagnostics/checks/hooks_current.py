@@ -9,7 +9,8 @@ capture behaviour that a release was supposed to have fixed.
 This check walks the Claude Code settings cascade (user, project, project
 local — relative to the current directory; the user file is
 ``$CLAUDE_CONFIG_DIR/settings.json`` when that is set, else
-``~/.claude/settings.json``), Codex's hook layers (user
+``~/.claude/settings.json``; run from the home directory with the variable
+set, ``~/.claude/settings.json`` too, under the user file's rules), Codex's hook layers (user
 ``$CODEX_HOME`` or ``~/.codex``, and the project's ``.codex/``; ``hooks.json``
 and ``config.toml`` in each), the project's Cursor ``.cursor/hooks.json`` and
 Antigravity ``.agents/hooks.json``, compares every registered palinode hook

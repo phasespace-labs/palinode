@@ -323,6 +323,21 @@ describe("afterRun — capture floor", () => {
     expect(String((post?.body as { summary: string }).summary)).toContain("3 messages");
   });
 
+  it("sends the plugin's own project option as the capture's pin, over PALINODE_PROJECT", async () => {
+    const calls: Calls = [];
+    const p = createPalinodePlugin({
+      env: { PALINODE_CAPTURE_ENABLED: "1", PALINODE_PROJECT: "other-project" },
+      project: "alpha",
+      fetchFn: stubFetch({ ...QUIET, "/controls/check": { allowed: true, project: "alpha" }, "/session-end": { status: "ok" } }, calls),
+    });
+    p.setup!({}, { workspaceInfo: { rootPath: "/tmp/work/orbit" } });
+    await p.hooks.afterRun(run(convo(3)));
+    const capturePreflight = calls.find((c) =>
+      c.url.includes("/controls/check") && (c.body as { project?: string }).project !== undefined);
+    expect(capturePreflight?.body).toMatchObject({ action: "capture", project: "alpha" });
+    expect(calls.find((c) => c.url.includes("/session-end"))?.body).toMatchObject({ project: "alpha" });
+  });
+
   it("re-captures only when the session doubles — bounded, not per turn", async () => {
     const calls: Calls = [];
     const p = make({ ...QUIET, "/session-end": { status: "ok" } }, calls);

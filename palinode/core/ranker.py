@@ -84,10 +84,33 @@ def parse_iso_utc(value: Any, *, end_of_day: bool = False) -> datetime | None:
         return None
 
 
+#: Frontmatter stamps a date window compares, in order: the record's last
+#: update, else its creation. A record with neither readable is *undated*.
+DATE_WINDOW_FIELDS: tuple[str, ...] = ("last_updated", "created_at")
+
+
+def window_stamp(metadata: Any, fallback: Any = None) -> Any:
+    """The stamp a date window compares for one record, or ``None`` when undated.
+
+    The first readable :data:`DATE_WINDOW_FIELDS` value, else ``fallback`` (the
+    ``chunks.created_at`` column, where the caller has it) when readable. A
+    blank or unreadable ``last_updated`` falls through to ``created_at`` rather
+    than leaving the record undated.
+    """
+    meta = metadata if isinstance(metadata, dict) else {}
+    for value in (*(meta.get(key) for key in DATE_WINDOW_FIELDS), fallback):
+        if parse_iso_utc(value) is not None:
+            return value
+    return None
+
+
 def in_date_window(updated: Any, date_after: str | None, date_before: str | None) -> bool:
     """Whether ``updated`` falls inside the inclusive ``date_after``/``date_before`` window.
 
-    A record with no readable timestamp is kept, as an empty one always was.
+    A record with no readable timestamp is kept here. The core search drops
+    such records after the fetch and counts them
+    (:func:`palinode.core.search_rows._filter_undated`), so the count can be
+    reported; the ranking stages only compare stamps.
     """
     stamp = parse_iso_utc(updated)
     if stamp is None:
@@ -445,9 +468,11 @@ def rank_hybrid(
     # break.
     if date_after or date_before:
         def _in_window(key: str) -> bool:
+            # The candidate rows carry no ``created_at`` column, so the stamp
+            # comes from frontmatter: reading ``last_updated`` alone let every
+            # record without one through, however old its ``created_at``.
             r = result_map[key]
-            meta = r.get("metadata", {})
-            updated = meta.get("last_updated", r.get("created_at", ""))
+            updated = window_stamp(r.get("metadata"), r.get("created_at"))
             return in_date_window(updated, date_after, date_before)
 
         deduped_keys = [key for key in deduped_keys if _in_window(key)]

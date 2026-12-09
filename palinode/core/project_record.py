@@ -48,6 +48,7 @@ from palinode.consolidation.fact_ids import count_text_facts, live_fact_count, s
 from palinode.core.parser import split_frontmatter
 from palinode.core import git_tools
 from palinode.core.config import config
+from palinode.core.core_admission import PROJECT_INDEX_KIND
 
 logger = logging.getLogger("palinode.core.project_record")
 
@@ -61,6 +62,20 @@ POINTER_FIELDS = ("last_activity", "latest_snapshot")
 def is_project_record(meta: Any) -> bool:
     """Whether parsed frontmatter *meta* is a project record's."""
     return isinstance(meta, dict) and meta.get("record_kind") == RECORD_KIND
+
+
+def is_record_or_index(meta: Any) -> bool:
+    """Whether *meta* is a project record's or a project index's.
+
+    Both are living documents typed ``ProjectSnapshot``: the record points at
+    one project, the index (``record_kind: project-index``) lists the active
+    ones. Neither is a dated snapshot of state, so neither takes a Recent
+    snapshots slot, may be refused core for being a snapshot, or is a target
+    consolidation compacts into. Readers that act on one project's pointer
+    (:func:`update_record_pointer`, session-end's record target) want
+    :func:`is_project_record` alone: an index has no single project's pointer.
+    """
+    return isinstance(meta, dict) and meta.get("record_kind") in (RECORD_KIND, PROJECT_INDEX_KIND)
 
 #: Lowercase words joined by single hyphens. A subset of ``[a-z0-9][a-z0-9-]*``
 #: that the save path keeps verbatim: it folds runs of other characters into

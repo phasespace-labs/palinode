@@ -722,6 +722,10 @@ class WriteConfig:
     author's wording and leaves the drift for ``palinode lint`` to report.
     """
     normalize_relative_dates: bool = True
+    #: Refs this store adds to the placeholder list a save refuses
+    #: (``palinode.core.placeholder_refs``). Extends the seeded list; never
+    #: shrinks it. Case-insensitive, whole refs, e.g. ``project/sandbox``.
+    placeholder_refs: list[str] = field(default_factory=list)
 
 @dataclass
 class LoggingConfig:
@@ -813,6 +817,13 @@ class ContextConfig:
     #: days out, so no core memory acts forever by omission (PROGRAM.md § Core
     #: Memory Policy). 180 days is one review cycle. ``0`` disables the stamp.
     core_default_ttl_days: int = 180
+    #: The activity window of the derived active-projects index
+    #: (:mod:`palinode.core.active_projects`): the session-start digest counts
+    #: each active project's memory writes over this many days, and the weekly
+    #: core review proposes pausing an active project with none in it. 60 days
+    #: is two monthly cycles: long enough that a holiday does not read as a
+    #: paused project.
+    project_activity_days: int = 60
 
 @dataclass
 class AutoInjectConfig:

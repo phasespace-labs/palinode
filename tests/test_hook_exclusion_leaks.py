@@ -86,7 +86,8 @@ else:
     print('{"status":"ok"}')
 ''')
     (stub / "curl").chmod(0o755)
-    # Catch an accidental local git fallback as well as content-bearing curl.
+    # The hooks ask git for the repository root (there is none here). Record
+    # every call: asking for identity is all git is ever used for.
     (stub / "git").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_DIR/git-calls"\nexit 1\n')
     (stub / "git").chmod(0o755)
     env = {"PATH": f"{stub}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
@@ -104,7 +105,8 @@ else:
     expected = None if scope == "allowed" else f"excluded_{'path' if scope == 'source-path' else scope}"
     assert decisions[0]["reason"] == expected
     assert decisions[0]["allowed"] is (scope == "allowed")
-    assert not (stub / "git-calls").exists()
+    git_calls = (stub / "git-calls").read_text().splitlines()
+    assert git_calls and all(call.split()[2] == "rev-parse" for call in git_calls), git_calls
     assert not list(memory.rglob("*.md"))
     emitted = proc.stdout + proc.stderr
     for path in tmp_path.rglob("*"):

@@ -356,8 +356,16 @@ def evaluate_capture_policy(
     cwd: str | None = None,
     project: str | None = None,
     source_path: str | None = None,
+    git_identity: bool | None = None,
 ) -> PolicyDecision:
-    """Allow explicit operations, but fail closed before automatic side effects."""
+    """Allow explicit operations, but fail closed before automatic side effects.
+
+    ``git_identity`` is the client's word on whether its cwd is in a git
+    repository (False: git says it is not). It changes only the project an
+    allowed capture reports for its write
+    (:func:`palinode.core.context_prime.capture_resolution`); the exclusion
+    checks, and every recall decision, use the shared resolution as before.
+    """
     if action not in {"capture", "recall"}:
         return PolicyDecision(False, "invalid_action")
     try:
@@ -402,16 +410,27 @@ def evaluate_capture_policy(
             normalized_cwd = os.path.normpath(value)
     if unverifiable and (policy.excluded_paths or policy.excluded_projects):
         return PolicyDecision(False, "invalid_scope")
+    # The project an allowed capture writes under. It differs from the one the
+    # exclusions are checked against in one case only: a directory with no git
+    # identity, whose basename is checked (as before) but not recorded.
+    recorded_project = normalized_project
     if normalized_project is None and normalized_cwd is not None:
         # The preflight is useful to generated hooks precisely when a linked
         # worktree has no separately configured project.  Reuse the canonical
         # git-aware resolver rather than inferring from a basename.
         try:
-            from palinode.core.context_prime import resolve_context
-            resolved = resolve_context(cwd=normalized_cwd, project=None).project
+            from palinode.core.context_prime import capture_resolution, resolve_context
+            resolution = resolve_context(cwd=normalized_cwd, project=None)
+            resolved = resolution.project
             normalized_project = resolved.removeprefix("project/") if resolved else None
+            recorded_project = normalized_project
+            if action == "capture":
+                kept = capture_resolution(
+                    resolution, normalized_cwd, git_identity=git_identity,
+                ).project
+                recorded_project = kept.removeprefix("project/") if kept else None
         except Exception:
-            normalized_project = None
+            normalized_project = recorded_project = None
     # An automatic caller cannot safely establish that it lies outside a
     # configured exclusion if it supplies no usable scope (or the resolver
     # fails).  Empty policies retain their backwards-compatible allow path.
@@ -423,7 +442,7 @@ def evaluate_capture_policy(
         return PolicyDecision(False, "unknown_scope")
     if policy.excluded_paths and not candidates:
         return PolicyDecision(False, "unknown_scope", project=normalized_project)
-    return PolicyDecision(True, None, project=normalized_project)
+    return PolicyDecision(True, None, project=recorded_project)
 
 
 __all__ = [

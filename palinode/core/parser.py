@@ -418,12 +418,24 @@ DEFAULT_UPDATE_POLICY: str = "append"
 # search. See `VALID_STATUSES` for the combined writer-supplied allow-set.
 VALID_INCIDENT_STATUSES: tuple[str, ...] = ("open", "monitoring", "resolved")
 
+# A project record's status besides the lifecycle values: ``paused`` is a
+# project set aside, not ended. It is what the weekly core review proposes for
+# an active project with no recent write (palinode.core.active_projects). Like
+# the incident values it is disjoint from VALID_LIFECYCLES, from the retired
+# statuses (palinode.core.lifecycle.RETIRED_STATUSES) and from the default
+# search exclusion, so a paused project's notes stay current and searchable;
+# the save path maps it to lifecycle ``active``. It only takes the project out
+# of the derived active-projects list.
+VALID_PROJECT_STATUSES: tuple[str, ...] = ("paused",)
+
 # Combined allow-set for a writer-supplied `status` field: the existing
 # lifecycle vocabulary (which the parser already maps to KU `lifecycle` and the
-# store uses for `exclude_status` filtering) PLUS the incident lifecycle. A
-# `status` outside this set is rejected at the save surface so a typo'd status
-# can't silently slip past exclusion logic.
-VALID_STATUSES: tuple[str, ...] = VALID_LIFECYCLES + VALID_INCIDENT_STATUSES
+# store uses for `exclude_status` filtering) PLUS the incident lifecycle PLUS
+# the project-record statuses. A `status` outside this set is rejected at the
+# save surface so a typo'd status can't silently slip past exclusion logic.
+VALID_STATUSES: tuple[str, ...] = (
+    VALID_LIFECYCLES + VALID_INCIDENT_STATUSES + VALID_PROJECT_STATUSES
+)
 
 # (ADR-018): epistemic markers — a per-memory declaration of what KIND of
 # claim the memory makes, orthogonal to `type` and `status`. These are the

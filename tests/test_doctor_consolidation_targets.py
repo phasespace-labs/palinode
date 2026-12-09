@@ -203,6 +203,9 @@ def test_an_old_daily_note_does_not_widen_the_scan(store):
         # A project record is the pointer, never the target.
         (("alpha.md:record",), None),
         (("alpha-status.md", "alpha.md:record"), "alpha-status.md"),
+        # Nor is a project index.
+        (("alpha.md:index",), None),
+        (("alpha-status.md", "alpha.md:index"), "alpha-status.md"),
     ],
 )
 def test_target_derivation_matches_the_runner(store, monkeypatch, layout, expected):
@@ -213,7 +216,7 @@ def test_target_derivation_matches_the_runner(store, monkeypatch, layout, expect
 
     for entry in layout:
         name, _, kind = entry.partition(":")
-        text = "---\nrecord_kind: project-record\n---\n\nx\n" if kind == "record" else "x\n"
+        text = f"---\nrecord_kind: project-{kind}\n---\n\nx\n" if kind else "x\n"
         (store / "projects" / name).write_text(text, encoding="utf-8")
     monkeypatch.setattr(global_config, "memory_dir", str(store))
 

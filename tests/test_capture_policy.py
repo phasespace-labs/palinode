@@ -329,14 +329,21 @@ def test_unverifiable_path_still_fails_closed_when_exclusions_exist(
 def test_a_symlinked_cwd_is_scoped_by_the_path_as_written(
     client: TestClient, tmp_path: Path
 ) -> None:
-    """A checkout reached through a link keeps the name the user sees."""
+    """A directory reached through a link keeps the name the user sees.
+
+    The name is its basename, and the directory has no git identity, so only a
+    read is scoped by it; a capture from there records no project.
+    """
     real = tmp_path / "real-project"
     real.mkdir()
     link = tmp_path / "linked-cwd"
     link.symlink_to(real)
-    decision = evaluate_capture_policy("capture", automatic=True, cwd=str(link))
+    decision = evaluate_capture_policy("recall", automatic=True, cwd=str(link))
     assert decision.allowed is True
     assert decision.project == "linked-cwd"
+    decision = evaluate_capture_policy("capture", automatic=True, cwd=str(link))
+    assert decision.allowed is True
+    assert decision.project is None
 
 
 def _exclude(client: TestClient, *paths: Path) -> None:

@@ -86,7 +86,7 @@ def hook_statuses(home: Path, project_dir: Path) -> list[HookStatus]:
     packaged = packaged_scripts()
     by_path: dict[str, HookStatus] = {}
     for spec in HARNESSES:
-        for config in spec.distinct_config_files(home, project_dir):
+        for config in spec.walked_config_files(home, project_dir):
             if not config.inspected:
                 continue
             settings_path = config.path(home, project_dir)
@@ -301,10 +301,10 @@ def _scopes(spec: HarnessSpec, home: Path, project_dir: Path) -> dict[Path, list
     """The spec's inspected config files, grouped by the hooks folder they share.
 
     A file that is both a user and a project file (run from the home
-    directory) is taken once, under its user entry (``distinct_config_files``).
+    directory) is taken once, under its user entry (``walked_config_files``).
     """
     groups: dict[Path, list[ConfigFile]] = {}
-    for config in spec.distinct_config_files(home, project_dir):
+    for config in spec.walked_config_files(home, project_dir):
         if config.inspected:
             groups.setdefault(config.hooks_dir(home, project_dir), []).append(config)
     return groups

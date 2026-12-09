@@ -40,6 +40,7 @@ from palinode.core.search_rows import (
     _filter_min_priority,
     _filter_type_deny,
     _filter_types,
+    _filter_undated,
     _resolve_snippet_max_chars,
 )
 from palinode.core.visibility import is_row_visible
@@ -193,6 +194,10 @@ class SearchResult:
     #: The window stopped at its cap, so the withheld counts are lower bounds.
     withheld_bounded: bool = False
     filter_exclusion: dict[str, Any] | None = None
+    #: Records the date window left out for having no ``last_updated`` or
+    #: ``created_at``, among the rows the search fetched. ``None`` when the
+    #: request had no date window.
+    undated_withheld: int | None = None
 
     @property
     def rows(self) -> list[dict[str, Any]]:
@@ -233,6 +238,10 @@ class SearchResult:
         An empty delivery that ``where`` or ``types`` emptied says so under
         ``filter_exclusion`` (:func:`_filter_exclusion`), so it does not read as
         "nothing matched this query". Absent otherwise.
+
+        A request with a date window (``since_days``, ``date_after``,
+        ``date_before``) says how many records it left out as undated under
+        ``undated_withheld``. Absent without a window.
         """
         from palinode.core.retrieval import search_diagnostics
 
@@ -253,6 +262,8 @@ class SearchResult:
         )
         if self.filter_exclusion is not None:
             view["retrieval"]["filter_exclusion"] = self.filter_exclusion
+        if self.undated_withheld is not None:
+            view["retrieval"]["undated_withheld"] = self.undated_withheld
         envelope: dict[str, Any] = {"results": rows, "receipt": view}
         envelope.update(self.scope.fields())
         return envelope
@@ -337,6 +348,9 @@ class _Search:
         self.limit = query.limit or config.search.default_limit
         self.automatic = caller.is_automatic
         self.date_after = _compute_effective_date_after(query)
+        self.windowed = bool(self.date_after or query.date_before)
+        # Files the date window left out for having no date (see _undated).
+        self.undated: set[str] = set()
         # ADR-015 §2.3: None → default hard-exclude of telemetry; [] → include.
         self.kind_exclude_list = [] if query.include_telemetry else None
         self.where_conditions = parse_where(list(query.where) if query.where else None)
@@ -412,9 +426,9 @@ class _Search:
             recent_limit,
             want=self.limit,
             # list_recent allow-filters types but has no deny param.
-            eligible=lambda rows: _filter_min_priority(
+            eligible=lambda rows: self._undated(_filter_min_priority(
                 _filter_type_deny(rows, _list(q.type_deny)), q.min_priority,
-            ),
+            )),
             other_projects=self.other_withheld,
             stats=self.window,
             automatic=self.automatic,
@@ -531,7 +545,19 @@ class _Search:
         q = self.q
         rows = _filter_types(rows, _list(q.types))
         rows = _filter_type_deny(rows, _list(q.type_deny))
-        return _filter_min_priority(rows, q.min_priority)
+        return self._undated(_filter_min_priority(rows, q.min_priority))
+
+    def _undated(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Under a date window, drop undated rows and remember which files.
+
+        Last among the filters, so a row another filter removes is not
+        counted as undated. Each paging pass refetches the window from the
+        top, so the set is rebuilt per pass and describes the final window.
+        """
+        if not self.windowed:
+            return rows
+        self.undated.clear()
+        return _filter_undated(rows, self.undated)
 
     def _embed(self) -> list[float] | None:
         """The query embedding, or ``None`` for the keyword arm alone."""
@@ -576,7 +602,7 @@ class _Search:
         return _filter_exclusion(
             self.q, chain=self.chain, where_matches_nothing=self.where_matches_nothing,
             where_chunk_ids=self.where_chunk_ids, rerun=rerun, fetch_limit=fetch_limit,
-            automatic=self.automatic,
+            automatic=self.automatic, windowed=self.windowed,
         )
 
     def _result(self, rows: list[dict[str, Any]], *, exclusion=None,
@@ -601,6 +627,7 @@ class _Search:
             withheld_bounded=bool(self.window.get("bounded")) and not self.where_matches_nothing,
             hidden_withheld=self.window.get("hidden", 0),
             filter_exclusion=exclusion,
+            undated_withheld=len(self.undated) if self.windowed else None,
         )
 
 
@@ -764,6 +791,7 @@ def _filter_exclusion(
     rerun: Callable[..., list[dict[str, Any]]],
     fetch_limit: int,
     automatic: bool,
+    windowed: bool = False,
 ) -> dict[str, Any] | None:
     """Did ``where`` or ``types`` empty this delivery, rather than the query?
 
@@ -800,6 +828,8 @@ def _filter_exclusion(
     rows = _fetch_visible(chain, counted, fetch_limit, automatic=automatic)
     rows = _filter_type_deny(rows, _list(q.type_deny))
     rows = _filter_min_priority(rows, q.min_priority)
+    if windowed:
+        rows = _filter_undated(rows)
     if not rows:
         return None
     applied = (["where"] if where_chunk_ids is not None else []) + (["types"] if q.types else [])

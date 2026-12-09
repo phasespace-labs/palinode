@@ -34,6 +34,10 @@ class ControlsCheckRequest(BaseModel):
     project: str | None = None
     source_path: str | None = None
     automatic: StrictBool = True
+    # False: the client found its cwd in no git repository, so a capture's
+    # basename fallback is not recorded as a project. Callers that predate
+    # the field omit it and keep the resolution they always had.
+    git_identity: StrictBool | None = None
 
 
 @router.get("/controls")
@@ -61,4 +65,5 @@ def controls_check_api(req: ControlsCheckRequest) -> dict[str, object]:
         cwd=req.cwd,
         project=req.project,
         source_path=req.source_path,
+        git_identity=req.git_identity,
     ).public()

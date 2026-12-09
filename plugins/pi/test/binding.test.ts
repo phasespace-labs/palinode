@@ -191,6 +191,27 @@ describe("session_shutdown", () => {
     expect(post).toContain("3 messages");
   });
 
+  it("sends PALINODE_PROJECT as the capture's pinned project", async () => {
+    vi.stubEnv("PALINODE_PROJECT", "alpha");
+    const bodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init?: { body?: unknown }) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        bodies.push({ url: String(url), body });
+        if (String(url).includes("/controls/check")) {
+          return Response.json({ allowed: true, project: body.project ?? null });
+        }
+        return new Response("{}");
+      }),
+    );
+    const { pi, handlers } = fakePi();
+    palinode(pi);
+    await handlers.get("session_shutdown")!({}, { sessionManager: { getEntries: () => entries } });
+    expect(bodies.some((c) => c.url.includes("/controls/check") && c.body.project === "alpha")).toBe(true);
+    expect(bodies.find((c) => c.url.includes("/session-end"))?.body.project).toBe("alpha");
+  });
+
   it("skips trivial sessions and survives a missing sessionManager", async () => {
     const fetchSpy = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetchSpy);

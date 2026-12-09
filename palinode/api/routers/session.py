@@ -24,13 +24,14 @@ from palinode.core.config import config
 from palinode.core.envelope import envelope_complaint
 from palinode.core.operations import PROMPT_TASKS
 from palinode.core.parser import parse_frontmatter
+from palinode.core.placeholder_refs import is_placeholder_ref
 from palinode.core.project_record import is_project_record, record_path, update_record_pointer
 from palinode.core.relative_dates import normalize_lines, normalize_text
 from palinode.core.visibility import DAILY_ENTRY_PROJECT_LABEL
 from palinode.prompts import store_prompts_dir
 
 from palinode.api._util import _utc_now
-from palinode.core.context_prime import resolve_context
+from palinode.core.context_prime import resolve_capture_context, resolve_context
 from palinode.api.path_safety import _memory_base_dir
 from palinode.api.memory_write import _resolve_source
 from palinode.api.search_helpers import _check_session_end_dedup
@@ -231,6 +232,10 @@ class SessionEndRequest(BaseModel):
     # Transcript/final-event source considered by automatic capture policy.
     # It is not persisted as session content.
     source_path: str | None = None
+    # False: an automatic capture's client found its cwd in no git repository,
+    # so the cwd's basename is not recorded as a project. Older clients omit
+    # it and keep the resolution they always had.
+    git_identity: bool | None = None
 
 
 _LEGACY_AUTOMATIC_SOURCES = frozenset({
@@ -247,11 +252,14 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
     automatic = req.automatic or req.trigger in {
         "session-end-hook", "clear-fallback-hook", "sigterm", "exit",
     } or source.strip().lower() in _LEGACY_AUTOMATIC_SOURCES
+    # An empty project is no project, as resolution has always read it. The
+    # SessionEnd hook before 0.27.0 sends "" when its preflight resolved none,
+    # and that used to fail project validation here and drop the capture.
     decision = evaluate_capture_policy(
         "capture",
         automatic=automatic,
         cwd=req.cwd,
-        project=req.project,
+        project=req.project or None,
         source_path=req.source_path,
     )
     if not decision.allowed:
@@ -291,8 +299,15 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
             )
 
     # ADR-010: same precedence as save_api — explicit > header > env > default.
-    # Auto-derive project from cwd if caller didn't pass one.
-    resolution = resolve_context(cwd=req.cwd, project=req.project)
+    # Auto-derive project from cwd if caller didn't pass one. An automatic
+    # capture does not record a project named after a directory with no git
+    # identity; an explicit session-end resolves as it always has.
+    if automatic:
+        resolution = resolve_capture_context(
+            cwd=req.cwd, project=req.project, git_identity=req.git_identity,
+        )
+    else:
+        resolution = resolve_context(cwd=req.cwd, project=req.project)
     project = resolution.project.removeprefix("project/") if resolution.project else None
     if project and (".." in project or not re.fullmatch(r"[A-Za-z0-9._-]+", project)):
         raise HTTPException(status_code=400, detail="Project must be a slug or project/<slug> ref")
@@ -426,11 +441,17 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
                 extra_meta["session_id"] = req.session_id
             if req.duration_seconds is not None:
                 extra_meta["duration_seconds"] = req.duration_seconds
+            # The save path refuses a placeholder ref (`project/repo`), but a
+            # session-end's project is scope-resolved, usually from the cwd the
+            # session ran in, and a session in a folder named `test` is still a
+            # session worth keeping. Its individual file is saved untagged, as
+            # a session with no project is; nothing about it is refused.
+            tag = project if project and not is_placeholder_ref(f"project/{project}") else None
             save_req = SaveRequest(
                 content=session_entry,
-                type="ProjectSnapshot" if project else "Insight",
-                slug=f"session-end-{today}-{project}-{short_hash}" if project else f"session-end-{today}-{short_hash}",
-                entities=[f"project/{project}"] if project else [],
+                type="ProjectSnapshot" if tag else "Insight",
+                slug=f"session-end-{today}-{tag}-{short_hash}" if tag else f"session-end-{today}-{short_hash}",
+                entities=[f"project/{tag}"] if tag else [],
                 source=source,
                 metadata=extra_meta or None,
             )

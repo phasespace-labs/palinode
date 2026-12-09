@@ -15,7 +15,7 @@ from typing import Any
 from palinode.core.agent_directed import withhold_agent_directed
 from palinode.core.config import config
 from palinode.core.path_guard import to_rel_path
-from palinode.core.ranker import parse_iso_utc
+from palinode.core.ranker import parse_iso_utc, window_stamp
 from palinode.core.tiers import apply_tier
 
 
@@ -62,6 +62,27 @@ def _filter_type_deny(
         return results
     denied = set(type_deny)
     return [r for r in results if r.get("metadata", {}).get("type") not in denied]
+
+
+def _filter_undated(
+    results: list[dict[str, Any]], dropped: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """Drop results with no stamp a date window can compare.
+
+    Applied only when a date window is set. A window keeps a record when a
+    date shows it is inside, so a record with neither ``last_updated`` nor
+    ``created_at`` (:func:`~palinode.core.ranker.window_stamp`) cannot be
+    shown to be, and is left out. ``dropped`` collects their file paths, so
+    the delivery can say how many it left out rather than drop them silently.
+    """
+    kept: list[dict[str, Any]] = []
+    for r in results:
+        if window_stamp(r.get("metadata"), r.get("created_at")) is None:
+            if dropped is not None:
+                dropped.add(str(r.get("file_path") or ""))
+            continue
+        kept.append(r)
+    return kept
 
 
 def _priority_value(metadata: Any) -> int:
@@ -168,7 +189,8 @@ def _apply_tier(results: list[dict[str, Any]], tier: str | None) -> None:
     and ``content_truncated`` reports whether anything was dropped.
 
     Search hits are chunks, not whole files, so the view is computed over the
-    chunk body: the abstract of a hit is the abstract of the part that matched.
+    chunk body and the file's frontmatter: the abstract of a hit is the file's
+    describing field when it has one, else the lede of the part that matched.
     """
     if tier is None or tier == "full":
         return

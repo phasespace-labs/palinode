@@ -489,6 +489,101 @@ def _group_by_project(daily_notes: list[dict]) -> dict[str, list[dict]]:
     return groups
 
 
+def _fold_aliases(
+    grouped: dict[str, list[dict]],
+) -> tuple[dict[str, list[dict]], dict[str, dict[str, Any]]]:
+    """Fold each group whose slug is a curated project alias into its canonical group.
+
+    Recall and session start already treat a member of an
+    ``entity-aliases.yaml`` group as its canonical project
+    (:func:`palinode.core.scope.canonical_project`); this is the same reading
+    for consolidation. Without it an alias — a worktree's slug, say — is a
+    group of its own with no project document, held as no-target and never
+    compacted. The alias index is built once per call, i.e. once per run.
+
+    Returns the folded groups and, per alias folded, ``{"into": <canonical>,
+    "notes": <notes carrying it that the canonical group sends>}``. A slug
+    that is nobody's alias keeps its group and its exact spelling, so a store
+    with no alias file gets ``grouped`` itself back and an empty report.
+
+    Which notes the canonical group takes from an alias: those that do **not**
+    also name the canonical project. A note naming both belongs to the
+    canonical's own group, and only there is its membership decided — on the
+    nightly that is the canonical's own watermark, so a note the canonical
+    project already resolved is not sent to it again by way of an alias. Each
+    note enters a group once.
+    """
+    from palinode.core import scope
+
+    index, spelled = scope._project_alias_index()
+    into: dict[str, str] = {}
+    for slug in grouped:
+        key = scope._project_key(slug)
+        canonical = index.get(key, key)
+        if canonical != key:
+            into[slug] = spelled[canonical].split("/", 1)[1]
+    if not into:
+        return grouped, {}
+
+    folded: dict[str, list[dict]] = {}
+    for slug in grouped:
+        target = into.get(slug, slug)
+        if target not in folded:
+            folded[target] = list(grouped.get(target, []))
+    grew: set[str] = set()
+    for slug, notes in grouped.items():
+        target = into.get(slug)
+        if target is None:
+            continue
+        bucket = folded[target]
+        seen = {note["filepath"] for note in bucket}
+        own = f"project/{target}"
+        for note in notes:
+            if own in note["mentions"] or note["filepath"] in seen:
+                continue
+            bucket.append(note)
+            seen.add(note["filepath"])
+            grew.add(target)
+    # Every group's notes are in date order, as collected; a merge keeps that.
+    for target in grew:
+        folded[target].sort(key=lambda note: note["date"])
+    # Counted in the canonical group as sent, so a note the canonical's own
+    # selection left out is not reported as brought in by the alias.
+    folds = {
+        alias: {
+            "into": into[alias],
+            "notes": sum(
+                f"project/{alias}" in note["mentions"] for note in folded[into[alias]]
+            ),
+        }
+        for alias in sorted(into)
+    }
+    return folded, folds
+
+
+def _log_folds(folds: dict[str, dict[str, Any]]) -> None:
+    """Name every alias folded into its canonical project, so a wrong one shows."""
+    if not folds:
+        return
+    logger.info(
+        "palinode.consolidation: %d project alias(es) folded into their canonical "
+        "project per entity-aliases.yaml: %s. Deleting an alias's line from that "
+        "file undoes its fold.",
+        len(folds),
+        ", ".join(
+            f"{alias} → {fold['into']} ({fold['notes']} note(s))"
+            for alias, fold in folds.items()
+        ),
+    )
+
+
+def _record_folds(result: dict[str, Any], folds: dict[str, dict[str, Any]]) -> None:
+    """Annotate a run summary with the folds; present-or-absent, like the skips."""
+    if folds:
+        result["groups_folded"] = len(folds)
+        result["folded_projects"] = folds
+
+
 def _notes_written_between(
     earlier: datetime, later: datetime, sources: Sequence[str]
 ) -> int:
@@ -600,9 +695,10 @@ def _resolve_target(
 
     Prefers the status layer, which is the fast-changing one, and falls back to
     the project file. The fallback is refused when ``<slug>.md`` is a **project
-    record** (``record_kind: project-record``): the record is the pointer, not
-    the state, and compacting into it would rewrite the document an operator
-    keeps by hand. A legacy ``<slug>.md`` with no ``record_kind`` is still a
+    record** (``record_kind: project-record``) or a **project index**
+    (``record_kind: project-index``): the record is the pointer, not the state,
+    the index is the list of active projects, and compacting into either would
+    rewrite a document an operator keeps by hand. A legacy ``<slug>.md`` with no ``record_kind`` is still a
     target, so a store that predates records keeps consolidating.
 
     A group whose subject has no project document is a **skip, not an error**.
@@ -610,7 +706,7 @@ def _resolve_target(
     imply the store wants a ``projects/searxng.md``, and consolidation is not
     in the business of creating documents — it compacts into existing ones.
     """
-    from palinode.core.project_record import is_project_record
+    from palinode.core.project_record import is_record_or_index
 
     if not automatic_note_processing_allowed({}, project_refs=[f"project/{project_id}"], resolved=resolved):
         return None, EXCLUDED
@@ -624,7 +720,7 @@ def _resolve_target(
     project_file = os.path.join(projects_dir, f"{project_id}.md")
     if os.path.exists(project_file):
         meta, _, _ = _read_note(project_file)
-        if is_project_record(meta):
+        if is_record_or_index(meta):
             return None, NO_DOCUMENT
         if automatic_note_processing_allowed(meta, resolved=resolved):
             return project_file, None
@@ -635,8 +731,8 @@ def _resolve_target(
 def _target_file_for(project_id: str, resolved: ResolvedProcessingPolicy | None = None) -> str | None:
     """The file this project's compaction writes into, or ``None`` if it has none.
 
-    See :func:`_resolve_target` for the order and for why a project record is
-    never a target.
+    See :func:`_resolve_target` for the order and for why a project record or
+    index is never a target.
     """
     return _resolve_target(project_id, resolved=resolved)[0]
 
@@ -995,7 +1091,18 @@ def _advance_watermarks(
         position = watermark.Resume.from_state(raw)
         if position is not None and project_id in resolved:
             resume[project_id] = position
-    advanced = watermark.advance(resolved, started_at, resume=resume)
+    # An alias folded into a resolved group moves with it, to the same
+    # position: its notes were in that group's selection, and a mark left
+    # behind would select them again on a pass where the cold start held.
+    folded = [
+        alias for alias, fold in (result.get("folded_projects") or {}).items()
+        if fold.get("into") in resolved
+    ]
+    for alias in folded:
+        position = resume.get(result["folded_projects"][alias]["into"])
+        if position is not None:
+            resume[alias] = position
+    advanced = watermark.advance([*resolved, *folded], started_at, resume=resume)
     if advanced:
         result["watermark_advanced"] = advanced
         result["watermark_at"] = watermark.stamp(started_at)
@@ -2292,7 +2399,8 @@ def _run_consolidation_unlocked(
             yaml_skipped,
         )
 
-    grouped = _group_by_project(notes)
+    grouped, folds = _fold_aliases(_group_by_project(notes))
+    _log_folds(folds)
     grouped, skipped_no_target, skipped_excluded = _partition_by_target(grouped, resolved=resolved)
     _log_no_target_skips(skipped_no_target)
     _log_excluded_skips(skipped_excluded)
@@ -2408,10 +2516,11 @@ def _run_consolidation_unlocked(
     # — or whose every op the allowed_ops filter removed — did see its notes
     # and chose to change nothing, so those notes retire: otherwise a quiet
     # store never archives and daily/ grows without bound.
-    partition = _partition_notes_for_archive(
-        notes,
-        unresolved=set(failed_projects) | set(skipped_no_target) | set(skipped_excluded) | set(skipped_untagged),
-    )
+    unresolved = set(failed_projects) | set(skipped_no_target) | set(skipped_excluded) | set(skipped_untagged)
+    # A note is matched to groups by the slugs it carries, so an alias whose
+    # canonical group is unresolved is unresolved too: its notes stay in place.
+    unresolved |= {alias for alias, fold in folds.items() if fold["into"] in unresolved}
+    partition = _partition_notes_for_archive(notes, unresolved=unresolved)
     projects_compacted_ids = sorted(projects_compacted)
     decided = len(projects_compacted_ids) + len(projects_no_ops) + len(projects_all_ops_filtered)
 
@@ -2443,6 +2552,7 @@ def _run_consolidation_unlocked(
             result, no_target=skipped_no_target, untagged=skipped_untagged,
             excluded=skipped_excluded,
         )
+        _record_folds(result, folds)
         _record_no_ops(
             result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered
         )
@@ -2498,6 +2608,7 @@ def _run_consolidation_unlocked(
         result, no_target=skipped_no_target, untagged=skipped_untagged,
         excluded=skipped_excluded,
     )
+    _record_folds(result, folds)
     _record_no_ops(result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered)
     return result
 
@@ -2603,9 +2714,10 @@ def _run_nightly_unlocked(
             yaml_skipped,
         )
 
-    grouped = _group_by_project(notes)
+    by_slug = _group_by_project(notes)
+    stored_resumes = resumes
     grouped, watermark_clamped, resumes = _select_by_watermark(
-        grouped,
+        by_slug,
         marks=marks,
         cold_start_at=cold_start_at,
         floor=floor,
@@ -2613,6 +2725,18 @@ def _run_nightly_unlocked(
         sources=NIGHTLY_CONSOLIDATION_SOURCES,
         resumes=resumes,
     )
+    # Folded after each slug's own watermark has selected its notes: an alias's
+    # held notes are picked up from where *its* selection starts, and a note
+    # that also names the canonical project follows the canonical's mark. A
+    # resolution of the canonical group advances its folded aliases' marks too
+    # (:func:`_advance_watermarks`), so nothing is selected twice.
+    grouped, folds = _fold_aliases(grouped)
+    _log_folds(folds)
+    # A canonical group made only of alias notes still resumes where its own
+    # last prompt stopped: that position can sit inside an alias's note.
+    for canonical in {fold["into"] for fold in folds.values()} - set(by_slug):
+        if canonical in stored_resumes:
+            resumes[canonical] = stored_resumes[canonical]
     # Counted after the per-project filter: the honest answer to "what did this
     # pass process" is the notes at least one group actually sent, not every
     # file inside the catch-up bound.
@@ -2809,6 +2933,7 @@ def _run_nightly_unlocked(
             nightly_result, no_target=skipped_no_target, untagged=skipped_untagged,
             excluded=skipped_excluded,
         )
+        _record_folds(nightly_result, folds)
         _record_no_ops(
             nightly_result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered
         )
@@ -2843,6 +2968,7 @@ def _run_nightly_unlocked(
         nightly_result, no_target=skipped_no_target, untagged=skipped_untagged,
         excluded=skipped_excluded,
     )
+    _record_folds(nightly_result, folds)
     _record_no_ops(
         nightly_result, no_ops=projects_no_ops, all_ops_filtered=projects_all_ops_filtered
     )

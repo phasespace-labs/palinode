@@ -174,7 +174,7 @@ def test_default_same_slug_save_overwrites_in_place(client):
 # ── (d) status validation: lifecycle + incident values, no exclusion regression ─
 
 @pytest.mark.parametrize("status", ["active", "archived", "deprecated",
-                                    "open", "monitoring", "resolved"])
+                                    "open", "monitoring", "resolved", "paused"])
 def test_valid_status_accepted(client, status):
     res = _save(client, content=f"status {status}.", slug=f"st-{status}",
                 metadata={"status": status})
@@ -197,7 +197,7 @@ def test_incident_status_not_excluded_from_search(client):
     filter without needing a query embedding."""
     from palinode.core import store
 
-    for st in ("open", "monitoring", "resolved"):
+    for st in ("open", "monitoring", "resolved", "paused"):
         _save(
             client,
             content=f"stabilityprobe incident {st} state on hostalpha.",
@@ -207,8 +207,8 @@ def test_incident_status_not_excluded_from_search(client):
 
     results = store.search_fts("stabilityprobe", top_k=20)
     slugs = {r.get("file_path", "") for r in results}
-    # All three incident states surface (none excluded).
-    for st in ("open", "monitoring", "resolved"):
+    # The incident states and a paused project surface (none excluded).
+    for st in ("open", "monitoring", "resolved", "paused"):
         assert any(f"incident-{st}" in s for s in slugs), (
             f"incident-{st} was excluded from search; got {slugs}"
         )

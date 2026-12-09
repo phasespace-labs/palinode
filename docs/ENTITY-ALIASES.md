@@ -138,11 +138,17 @@ to, and counted as `other_projects_withheld`.
 ## The doctor check
 
 `palinode doctor` runs `project_tags_unmapped`: it lists `project/*` tags on 10
-or more files that neither a group in this file nor a `project_map` target
-covers. It is a warning, not an error, because an unmapped tag may be a real,
-separate project. `palinode aliases check` runs the same check next to the
-alias lint.
+or more files that no group in this file, no `project_map` target and no
+project record covers. It is a warning, not an error, because an unmapped tag
+may be a real, separate project. `palinode aliases check` runs the same check
+next to the alias lint.
 
 For each tag it names, decide: add it to a group (`palinode aliases add`), map
-the repository with `project_map`, or leave it alone as the separate project
-it is.
+the repository with `project_map`, or, when it is a separate project, give it a
+record with `palinode project init <slug>`. A record is how the store says a tag
+is a project in its own right, so the check stops naming it.
+
+Placeholder refs (`project/repo`, `project/test` and the rest of the save path's
+refused list) name no project, so neither an alias nor a record fixes them. The
+check names them on a line of their own and does not fail on them;
+`palinode lint` lists the files that carry them.

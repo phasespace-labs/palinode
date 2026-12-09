@@ -1,8 +1,10 @@
 """Edges of the search date window: the calendar's ends and date-only spellings.
 
-* A stamp whose UTC reading falls outside years 1 to 9999 is not a timestamp, so a
-  record carrying one is kept by a date window, like any stamp that cannot be read.
-  As a bound it is refused with a 422 instead of failing the request.
+* A stamp whose UTC reading falls outside years 1 to 9999 is not a timestamp: a
+  ``last_updated`` like that falls through to ``created_at``, and a record with no
+  readable stamp at all is undated, so the search leaves it out of a date window and
+  counts it. The store and ranker stages keep it; the search drops it afterwards.
+  Either way the request does not fail. As a bound it is refused with a 422.
 * A date-only upper bound covers its whole UTC day in every spelling the ISO parser
   accepts: ``2026-10-12``, ``20261012`` and the week dates.
 
@@ -135,7 +137,8 @@ def test_vector_search_survives_a_record_stamped_at_the_edge(store_db, edge):
 
     assert ids(date_after="2026-10-01") == {"edge.md", "day.md"}
     assert ids(date_before="2026-10-31") == {"edge.md", "day.md"}
-    assert ids(date_after="2026-10-13") == {"edge.md"}
+    # The unreadable last_updated falls through to created_at (2026-10-01).
+    assert ids(date_after="2026-10-13") == set()
 
 
 @pytest.mark.parametrize("edge", _EDGES, ids=_EDGE_IDS)
@@ -148,7 +151,8 @@ def test_the_recency_list_survives_a_record_stamped_at_the_edge(store_db, edge):
 
     assert ids(date_after="2026-10-01") == {"edge.md", "day.md"}
     assert ids(date_before="2026-10-13") == {"edge.md", "day.md"}
-    assert ids(date_after="2026-10-13") == {"edge.md"}
+    # The unreadable last_updated falls through to created_at (2026-10-01).
+    assert ids(date_after="2026-10-13") == set()
 
 
 @pytest.mark.parametrize("edge", _EDGES, ids=_EDGE_IDS)
@@ -171,14 +175,15 @@ def test_the_hybrid_ranker_survives_a_record_stamped_at_the_edge(edge):
 @pytest.mark.parametrize("edge", _EDGES, ids=_EDGE_IDS)
 def test_a_search_with_a_date_bound_survives_a_record_stamped_at_the_edge(api, edge):
     """One such record must not make every date-filtered search fail, with a query
-    or without one."""
+    or without one. With no other stamp it is undated, so a window leaves it out."""
     client, memory_dir = api
     _index(memory_dir, "edge", edge)
     _index(memory_dir, "day", _STAMP)
-    assert _found(client, date_after="2026-10-01") == {"edge.md", "day.md"}
-    assert _found(client, date_before="2026-10-31") == {"edge.md", "day.md"}
-    assert _found(client, "", date_after="2026-10-01") == {"edge.md", "day.md"}
-    assert _found(client, date_after="2026-10-13") == {"edge.md"}
+    assert _found(client, date_after="2026-10-01") == {"day.md"}
+    assert _found(client, date_before="2026-10-31") == {"day.md"}
+    assert _found(client, "", date_after="2026-10-01") == {"day.md"}
+    assert _found(client, date_after="2026-10-13") == set()
+    assert _found(client) == {"edge.md", "day.md"}
 
 
 # ── an edge value as a bound ────────────────────────────────────────────────

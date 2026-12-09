@@ -1220,6 +1220,177 @@ describe("clientCwd — a linked worktree sends its main repository's root", () 
   });
 });
 
+describe("capture sends repository identity, as the capture hooks do", () => {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } });
+
+  /** A repository `orbit` with a linked worktree named after a task. */
+  function worktree(): { main: string; linked: string } {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "pal-cap-")));
+    const main = join(base, "orbit");
+    const linked = join(base, "agent-task-7");
+    git("init", "-q", main);
+    git("-C", main, "-c", "user.email=t@t.test", "-c", "user.name=t",
+      "commit", "-q", "--allow-empty", "-m", "init");
+    git("-C", main, "worktree", "add", "-q", linked);
+    return { main, linked };
+  }
+
+  /** A directory git places in no repository. */
+  function scratch(): string {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pal-scratch-")));
+    // Guard the premise: the temp dir must not sit inside some repository.
+    expect(() => execFileSync("git", ["-C", dir, "rev-parse", "--git-dir"], { stdio: "ignore" })).toThrow();
+    return dir;
+  }
+
+  type Call = { url: string; body: Record<string, unknown> };
+
+  /**
+   * A server on another machine: it cannot see the client's paths, so a
+   * directory resolves to its basename, and a basename the client says has
+   * no git identity is not recorded (the server's capture resolution). An
+   * explicit project wins. `legacy` answers 422 to `git_identity`, as an API
+   * older than 0.27.0 does on `/controls/check`. `excludedPaths` denies a
+   * check whose `cwd` is one of them or lies under one, as a path exclusion does.
+   */
+  function remoteServer(
+    calls: Call[], opts: { legacy?: boolean; allowed?: boolean; excludedPaths?: string[] } = {},
+  ): FetchFn {
+    const resolve = (b: Record<string, unknown>) =>
+      (b.project as string | undefined) ??
+      (b.git_identity === false ? null : String(b.cwd).split("/").pop() ?? null);
+    const excluded = (cwd: string) =>
+      (opts.excludedPaths ?? []).some((p) => cwd === p || cwd.startsWith(`${p}/`));
+    return (async (url: unknown, init?: { body?: unknown }) => {
+      const u = String(url);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      calls.push({ url: u, body });
+      if (u.includes("/controls/check")) {
+        if (opts.legacy && "git_identity" in body) return new Response("{}", { status: 422 });
+        if (excluded(String(body.cwd))) {
+          return Response.json({ allowed: false, reason: "excluded_path", project: resolve(body) });
+        }
+        return Response.json({ allowed: opts.allowed ?? true, reason: null, project: resolve(body) });
+      }
+      if (u.includes("/session-end")) return Response.json({ status: "ok", project: resolve(body) });
+      return new Response("not found", { status: 404 });
+    }) as FetchFn;
+  }
+
+  const capture = (cwd: string) =>
+    buildSessionCapture(
+      Array.from({ length: 3 }, (_, i) => ({ role: "user", content: `prompt ${i}` })),
+      CFG,
+      { ...ORIGIN, project: cwd.split("/").pop()!, cwd },
+    )!;
+  const checks = (calls: Call[]) => calls.filter((c) => c.url.includes("/controls/check"));
+  const sessionEnd = (calls: Call[]) => calls.find((c) => c.url.includes("/session-end"));
+
+  it("records the repository's project for a capture from a linked worktree", async () => {
+    const { main, linked } = worktree();
+    const calls: Call[] = [];
+    expect(await postSessionCapture(capture(linked), CFG, remoteServer(calls))).toBe(true);
+
+    // The repository root resolves the project; the directory the session ran
+    // in is checked too, before any content goes out.
+    expect(checks(calls).map((c) => c.body)).toEqual([
+      { action: "capture", cwd: main, automatic: true },
+      { action: "capture", cwd: linked, automatic: true },
+    ]);
+    const post = sessionEnd(calls)!;
+    expect(post.body.project).toBe("orbit");
+    // The note keeps the directory the session ran in.
+    expect(post.body.cwd).toBe(linked);
+    expect(post.body).not.toHaveProperty("git_identity");
+  });
+
+  it("sends nothing from a worktree excluded by path when its repository is not", async () => {
+    const { main, linked } = worktree();
+    const calls: Call[] = [];
+    const payload = { ...capture(linked), summary: "FAKE_SECRET_worktree_excluded" };
+    expect(await postSessionCapture(payload, CFG, remoteServer(calls, { excludedPaths: [linked] }))).toBe(false);
+
+    expect(checks(calls).map((c) => c.body.cwd)).toEqual([main, linked]);
+    expect(sessionEnd(calls)).toBeUndefined();
+    expect(JSON.stringify(calls)).not.toContain("FAKE_SECRET_worktree_excluded");
+  });
+
+  it("checks a directory that is its own repository root only once", async () => {
+    const { main } = worktree();
+    const calls: Call[] = [];
+    expect(await postSessionCapture(capture(main), CFG, remoteServer(calls))).toBe(true);
+    expect(checks(calls).map((c) => c.body.cwd)).toEqual([main]);
+  });
+
+  it("records no project, and mints no slug, from a directory with no git identity", async () => {
+    const dir = scratch();
+    const calls: Call[] = [];
+    expect(await postSessionCapture(capture(dir), CFG, remoteServer(calls))).toBe(true);
+
+    expect(checks(calls)[0].body).toEqual({ action: "capture", cwd: dir, automatic: true, git_identity: false });
+    const post = sessionEnd(calls)!;
+    expect(post.body).not.toHaveProperty("project");
+    expect(post.body.git_identity).toBe(false);
+    expect(post.body.cwd).toBe(dir);
+  });
+
+  it("records the pinned project, from the plugin's config or PALINODE_PROJECT", async () => {
+    const dir = scratch();
+    for (const cfg of [
+      { ...CFG, project: "alpha" },
+      { ...CFG, project: "project/alpha" },
+      { ...CFG, project: configFromEnv({ PALINODE_PROJECT: "alpha" }).project },
+    ]) {
+      const calls: Call[] = [];
+      expect(await postSessionCapture(capture(dir), cfg, remoteServer(calls))).toBe(true);
+      expect(checks(calls)[0].body.project).toBe("alpha");
+      expect(sessionEnd(calls)!.body.project).toBe("alpha");
+    }
+
+    const { linked } = worktree();
+    const calls: Call[] = [];
+    await postSessionCapture(capture(linked), { ...CFG, project: "alpha" }, remoteServer(calls));
+    expect(sessionEnd(calls)!.body.project).toBe("alpha");
+  });
+
+  it("takes the pin from PALINODE_PROJECT, with the harness's own config winning", () => {
+    expect(configFromEnv({}).project).toBeUndefined();
+    expect(configFromEnv({ PALINODE_PROJECT: "" }).project).toBeUndefined();
+    expect(configFromEnv({ PALINODE_PROJECT: "alpha" }).project).toBe("alpha");
+    expect(configFromEnv({ PALINODE_PROJECT: "alpha" }, { project: "other-project" }).project).toBe("other-project");
+  });
+
+  it("asks an older API once more without git_identity when it refuses the field", async () => {
+    const dir = scratch();
+    const calls: Call[] = [];
+    expect(await postSessionCapture(capture(dir), CFG, remoteServer(calls, { legacy: true }))).toBe(true);
+
+    expect(checks(calls).map((c) => c.body)).toEqual([
+      { action: "capture", cwd: dir, automatic: true, git_identity: false },
+      { action: "capture", cwd: dir, automatic: true },
+    ]);
+    // The older API resolved the directory as it always has.
+    expect(sessionEnd(calls)!.body.project).toBe(dir.split("/").pop());
+  });
+
+  it("does not retry a refusal for any other reason, and sends nothing after one", async () => {
+    const dir = scratch();
+    const denied: Call[] = [];
+    expect(await postSessionCapture(capture(dir), CFG, remoteServer(denied, { allowed: false }))).toBe(false);
+    expect(denied).toHaveLength(1);
+
+    const { linked } = worktree();
+    const unknown: Call[] = [];
+    const refuses = (async (url: unknown, init?: { body?: unknown }) => {
+      unknown.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+      return new Response("{}", { status: 422 });
+    }) as FetchFn;
+    expect(await postSessionCapture(capture(linked), CFG, refuses)).toBe(false);
+    expect(unknown).toHaveLength(1);
+  });
+});
+
 describe("automatic precision gate", () => {
   const hits = [{ rel_path: "insights/fixture.md", raw_score: 0.9, score: 1, snippet: "synthetic memory" }];
   for (const confidence of ["none", "weak", undefined]) {

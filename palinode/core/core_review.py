@@ -23,10 +23,22 @@ the review flags exactly what admission would refuse today.
 with its reason and the signals behind it. **Nothing is applied**: the
 ``PROPOSE_`` prefix marks advice for a person, as in :mod:`palinode.core.review`.
 
+**Projects.** The review also reads the derived active-projects index
+(:mod:`palinode.core.active_projects`, the same definition of "active" the
+session-start digest uses) and proposes status changes for the records behind
+it: ``PROPOSE_PAUSE`` for an active project with no memory written in
+``context.project_activity_days`` (60), ``PROPOSE_RETIRE`` for a project a
+hand-written index lists as active whose record is retired. When a hand index
+exists, the report offers the derived list as a diff against it. Like every
+other proposal, nothing is applied: no record and no index is written.
+
 **Delivery.** ``python -m palinode.core.core_review`` (the weekly cron) writes the
 report to ``logs/core-review-<date>.md`` in the store, and the session-start
 digest carries a one-line pointer to the newest one
-(:func:`latest_report_pointer`). ``logs/`` is a directory that never holds
+(:func:`latest_report_pointer`). The report also lists the memories whose
+``expires_at`` had passed in its ``expired`` frontmatter, so the digest's line
+about lapsed core memories can name the newest report that lists them
+(:func:`latest_lapse_report`). ``logs/`` is a directory that never holds
 memory (:data:`palinode.core.skip_dirs.ALWAYS_SKIP`): the report is not indexed,
 consolidated, linted or listed, so it can never be core, never take a Recent
 snapshots slot, and never be reviewed as a memory itself. It is not committed
@@ -49,6 +61,13 @@ from typing import Any
 
 import frontmatter
 
+from palinode.core.active_projects import (
+    PROJECT_OPS,
+    diff_lines,
+    propose_status_changes,
+    scan_store,
+)
+from palinode.core.active_projects import derive as derive_active_projects
 from palinode.core.config import config
 from palinode.core.core_admission import (
     default_core_expiry,
@@ -341,6 +360,19 @@ def run_core_review(
     by_op = {op: sum(1 for p in proposals if p["op"] == op) for op in OPS}
     actionable = len(proposals) - by_op[KEEP]
 
+    # The whole store, daily/ and archive/ included: a write counts wherever
+    # the file sits now. The digest derives from the same scan shape.
+    derived = derive_active_projects(scan_store(base), base=base, now=clock)
+    project_proposals = propose_status_changes(derived, clock)
+    if project:
+        from palinode.core.scope import canonical_project
+
+        target = canonical_project(project)
+        project_proposals = [p for p in project_proposals if p["project"] == target]
+    project_by_op = {
+        op: sum(1 for p in project_proposals if p["op"] == op) for op in PROJECT_OPS
+    }
+
     return {
         "project": project,
         "core": True,
@@ -353,13 +385,25 @@ def run_core_review(
             "finding_count": actionable,
             "proposed_op_count": actionable,
             "by_op": by_op,
+            "project_proposal_count": len(project_proposals),
+            "project_by_op": project_by_op,
         },
+        "projects": {
+            "window_days": derived.window_days,
+            "active": [p.to_dict() for p in derived.active],
+            "hand_index": derived.hand_index,
+            "hand_index_active": list(derived.hand_active),
+            "hand_index_listed": dict(derived.hand_listed),
+            "index_diff": derived.index_diff(),
+        },
+        "project_proposals": project_proposals,
         "access_recorded": access_error is None,
         "access_error": access_error,
         "unreadable": unreadable,
         "hints": [
             "Advisory: nothing was applied. Act on a proposal by editing or "
-            "re-saving the memory (core: false, a trimmed body, an expires_at).",
+            "re-saving the memory (core: false, a trimmed body, an expires_at), "
+            "or a project record's status.",
         ],
     }
 
@@ -375,12 +419,55 @@ def _op_counts(by_op: dict[str, int]) -> str:
     return ", ".join(parts)
 
 
+def _project_counts(by_op: dict[str, int]) -> str:
+    total = sum(by_op.values())
+    noun = "change" if total == 1 else "changes"
+    parts = [
+        f"{by_op[op]} {op.removeprefix('PROPOSE_').lower()}"
+        for op in PROJECT_OPS if by_op.get(op)
+    ]
+    return f"{total} project status {noun} proposed ({', '.join(parts)})"
+
+
+def _project_lines(review: dict[str, Any]) -> list[str]:
+    """The report's project sections: status proposals, then the index diff."""
+    lines: list[str] = []
+    proposals = review.get("project_proposals") or []
+    for op in PROJECT_OPS:
+        rows = [p for p in proposals if p["op"] == op]
+        if not rows:
+            continue
+        lines += [f"## {op} ({len(rows)})", ""]
+        lines += [f"- `{p['file']}` ({p['project']}) — {p['reason']}" for p in rows]
+        lines.append("")
+    projects = review.get("projects") or {}
+    diff = projects.get("index_diff")
+    if projects.get("hand_index") and diff is not None:
+        lines += [
+            "## Project index",
+            "",
+            f"`{projects['hand_index']}` is hand-written, and the session-start digest "
+            "shows it instead of the derived list. Nothing here edits it.",
+            "",
+        ]
+        differences = diff_lines(diff)
+        if not differences:
+            lines += ["The derived active list matches it.", ""]
+        else:
+            lines += ["The derived active list differs from it:", "", "```diff"]
+            lines += differences
+            lines += ["```", ""]
+    return lines
+
+
 def render_report(review: dict[str, Any]) -> str:
     """The review as a markdown report: frontmatter counts, then one line per memory."""
     summary = review["summary"]
     by_op = summary["by_op"]
     actionable = summary["proposed_op_count"]
     total = summary["scope_file_count"]
+    project_by_op = summary.get("project_by_op") or {}
+    project_actionable = summary.get("project_proposal_count") or 0
     day = review["generated_at"][:10]
     meta = {
         "kind": REPORT_KIND,
@@ -388,6 +475,14 @@ def render_report(review: dict[str, Any]) -> str:
         "core_count": total,
         "actionable": actionable,
         "by_op": by_op,
+        "project_actionable": project_actionable,
+        "project_by_op": project_by_op,
+        # The memories whose expires_at had passed. The session-start digest
+        # points its lapsed line at the newest report that lists one
+        # (latest_lapse_report), whatever op the memory was given.
+        "expired": sorted(
+            f["file"] for f in review["findings"]["core"] if "expired" in f["signals"]
+        ),
     }
     lines = [
         f"# Core memory review — {day}",
@@ -396,6 +491,12 @@ def render_report(review: dict[str, Any]) -> str:
         "have a proposed action. Act on one by editing or re-saving the memory.",
         "",
     ]
+    if project_actionable:
+        lines += [
+            f"{_project_counts(project_by_op)}. Act on one by editing the project "
+            "record's `status`.",
+            "",
+        ]
     if not review["access_recorded"]:
         lines += [f"Last access not available: {review['access_error']}.", ""]
     if review["unreadable"]:
@@ -409,6 +510,7 @@ def render_report(review: dict[str, Any]) -> str:
         lines += [f"## {op} ({len(rows)})", ""]
         lines += [f"- `{p['file']}` — {p['reason']}" for p in rows]
         lines.append("")
+    lines += _project_lines(review)
     post = frontmatter.Post("\n".join(lines).rstrip() + "\n", **meta)
     return frontmatter.dumps(post) + "\n"
 
@@ -434,22 +536,52 @@ def write_report(review: dict[str, Any]) -> str:
     return rel
 
 
-def latest_report_pointer(base: str | None = None) -> dict[str, str] | None:
-    """The session-start digest's row for the newest report, or ``None``.
-
-    ``None`` when there is no report, or the newest proposes nothing: a
-    pointer to "keep everything" would spend every session's context on news
-    that there is none. An unreadable report is logged and left out, so a bad
-    file cannot break session start.
-    """
-    root = base or config.memory_dir
-    names = sorted(
+def _report_names(root: str) -> list[str]:
+    """Every report's file name under ``logs/``, oldest first (dates sort as text)."""
+    return sorted(
         name for name in (
             os.path.basename(p)
             for p in glob.glob(os.path.join(root, REPORT_DIR, f"{REPORT_PREFIX}*.md"))
         )
         if _REPORT_NAME.match(name)
     )
+
+
+def latest_lapse_report(files: list[str], base: str | None = None) -> tuple[str, int] | None:
+    """``(report, named)``: the newest report that lists any of *files* as expired.
+
+    *files* are store-relative paths of core memories whose ``expires_at`` has
+    passed; ``named`` is how many of them that report lists in its
+    ``expired`` frontmatter. ``None`` when no report lists one, which includes
+    every report written before the list existed. An unreadable report is
+    logged and passed over, so a bad file cannot break session start.
+    """
+    root = base or config.memory_dir
+    wanted = {f.replace(os.sep, "/") for f in files}
+    for name in reversed(_report_names(root)):
+        rel = f"{REPORT_DIR}/{name}"
+        try:
+            listed = frontmatter.load(os.path.join(root, rel)).metadata.get("expired") or []
+            named = len(wanted & {str(f) for f in listed})
+        except Exception as exc:  # noqa: BLE001 — never break session start
+            logger.warning("core review report %s is unreadable: %s", rel, exc)
+            continue
+        if named:
+            return rel, named
+    return None
+
+
+def latest_report_pointer(base: str | None = None) -> dict[str, str] | None:
+    """The session-start digest's row for the newest report, or ``None``.
+
+    ``None`` when there is no report, or the newest proposes nothing (no core
+    memory action and no project status change): a
+    pointer to "keep everything" would spend every session's context on news
+    that there is none. An unreadable report is logged and left out, so a bad
+    file cannot break session start.
+    """
+    root = base or config.memory_dir
+    names = _report_names(root)
     if not names:
         return None
     rel = f"{REPORT_DIR}/{names[-1]}"
@@ -458,17 +590,21 @@ def latest_report_pointer(base: str | None = None) -> dict[str, str] | None:
         actionable = int(meta.get("actionable") or 0)
         total = int(meta.get("core_count") or 0)
         counts = _op_counts(dict(meta.get("by_op") or {}))
+        project_actionable = int(meta.get("project_actionable") or 0)
+        project_by_op = {k: int(v) for k, v in dict(meta.get("project_by_op") or {}).items()}
     except Exception as exc:  # noqa: BLE001 — never break session start
         logger.warning("core review report %s is unreadable: %s", rel, exc)
         return None
-    if actionable <= 0:
+    if actionable <= 0 and project_actionable <= 0:
         return None
+    summary = f"{actionable} of {total} core memories have a proposed action"
+    if counts:
+        summary += f" ({counts})"
+    if project_actionable > 0:
+        summary += f"; {_project_counts(project_by_op)}"
     return {
         "file": rel,
-        "summary": (
-            f"{actionable} of {total} core memories have a proposed action ({counts}). "
-            "Advisory, nothing applied; palinode_read it to act."
-        ),
+        "summary": f"{summary}. Advisory, nothing applied; palinode_read it to act.",
     }
 
 
@@ -501,9 +637,10 @@ def main(argv: list[str] | None = None) -> int:
     rel = write_report(review)
     summary = review["summary"]
     logger.info(
-        "Core review written to %s: %d of %d core memories have a proposed action (%s)",
+        "Core review written to %s: %d of %d core memories have a proposed action (%s); "
+        "%d project status change(s) proposed",
         rel, summary["proposed_op_count"], summary["scope_file_count"],
-        _op_counts(summary["by_op"]) or "none",
+        _op_counts(summary["by_op"]) or "none", summary["project_proposal_count"],
     )
     if review["unreadable"]:
         logger.warning(

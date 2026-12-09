@@ -59,6 +59,7 @@ knobs, every harness:
 | `PALINODE_HOOK_INJECT_MAX_FILES` | `10` | Max core memories in the session-start digest; `0` disables priming |
 | `PALINODE_HOOK_INJECT_MAX_CHARS` | `4000` | Total cap on the session-start digest |
 | `PALINODE_HOOK_MIN_MESSAGES` | `3` | Minimum user messages before session capture fires |
+| `PALINODE_PROJECT` | *(unset)* | Pins the project session captures are recorded under (a slug or `project/<slug>`). Unset, the server resolves it from the repository the session ran in: a linked worktree counts as its repository, and a directory git places in no repository records no project |
 
 ## Fail-silent
 

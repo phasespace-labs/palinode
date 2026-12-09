@@ -479,6 +479,11 @@ write:
   # Set false to store the author's wording; `palinode lint` reports the drift
   # either way.
   normalize_relative_dates: true
+  # Entity refs a save refuses because they name nobody in particular. A
+  # built-in list (project/repo, project/test, person/user, ...) always
+  # applies; refs here extend it. Whole refs, case-insensitive. Existing files
+  # are never changed; `palinode lint` lists the ones that carry one.
+  placeholder_refs: []
 
 # -----------------------------------------------------------------------------
 # Git Integration

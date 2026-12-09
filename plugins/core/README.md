@@ -10,7 +10,7 @@ nothing hook-shaped:
 
 | Export | What it is |
 |--------|------------|
-| `configFromEnv(env, overrides)` | The shared knobs (`PALINODE_API_URL`, `PALINODE_API_TOKEN`, `PALINODE_HOOK_RECALL_*`, `PALINODE_HOOK_INJECT_*`, `PALINODE_HOOK_MIN_MESSAGES`) plus `PALINODE_HOOK_RECALL_PROFILE`; harness config overrides the env |
+| `configFromEnv(env, overrides)` | The shared knobs (`PALINODE_API_URL`, `PALINODE_API_TOKEN`, `PALINODE_HOOK_RECALL_*`, `PALINODE_HOOK_INJECT_*`, `PALINODE_HOOK_MIN_MESSAGES`) plus `PALINODE_HOOK_RECALL_PROFILE` and the capture pin `PALINODE_PROJECT`; harness config overrides the env |
 | `PROFILES` | Recall profiles (`coding`, `monitoring`, `investigation`, `writing`, `conversation`, `minimal`, `off`) — the OpenClaw plugin's vocabulary, expressed as which channels are on |
 | `apiJson(cfg, fetch, path, init)` | The fail-open REST client: bearer, timeout, HTTP ≥ 400 → `null`, never throws |
 | `buildRecallContext(prompt, cfg, fetch)` | Per-turn recall: fired triggers + the memory channel (bounded resolution, falling back to strict-threshold search) → one bounded text block, or `null` |
@@ -18,7 +18,7 @@ nothing hook-shaped:
 | `RESOLUTION_DEADLINE_MARKER` | The line the fallback carries so unresolved hits are never read as a resolved answer |
 | `trimToUnitBoundary(text, maxChars)` | The only trim on the injection path: cuts between units, drops a contested block whole and names it with the server's own stub |
 | `buildCoreDigest(cfg, fetch, cwd, sessionId)` | Session-start priming: warm `/context/prime`, digest of `core: true` memories, or `null` |
-| `buildSessionCapture(entries, cfg, origin)` / `postSessionCapture` | The capture-floor payload for `/session-end`, over Pi- or Cline-shaped message entries |
+| `buildSessionCapture(entries, cfg, origin)` / `postSessionCapture` | The capture-floor payload for `/session-end`, over Pi- or Cline-shaped message entries. The post sends repository identity as the capture hooks do: the main worktree root to the controls check, the pinned project, and `git_identity: false` from a directory in no repository |
 
 ## Routing: which path gets the qualified answer
 

@@ -1195,6 +1195,11 @@ def _format_results(
         )
         if other:
             head += other + "\n"
+        from palinode.core.scoring import describe_undated_withheld
+
+        undated = describe_undated_withheld(receipt["retrieval"].get("undated_withheld"))
+        if undated:
+            head += undated + "\n"
     if not results:
         return head + "No results found." + ("\n".join(_format_receipt(receipt)) if receipt else "")
     head += MEMORY_IS_DATA + "\n"

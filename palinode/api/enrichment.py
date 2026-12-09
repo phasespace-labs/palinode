@@ -38,7 +38,7 @@ from palinode.core.ollama_client import (
     OllamaTimeout,
     get_ollama_client,
 )
-from palinode.core.parser import split_frontmatter
+from palinode.core.parser import parse_frontmatter, split_frontmatter
 
 logger = logging.getLogger("palinode.api")
 
@@ -211,6 +211,36 @@ _ONELINER_RULES = (
 )
 
 
+#: How much of a memory its description is written from.
+_DESCRIBE_CHARS = 1500
+
+#: ``source`` of the checkpoints the PostCompact hook saves.
+COMPACTION_SOURCE = "claude-code-compaction"
+
+#: The heading the hook turns Claude Code's ``<summary>`` tag into.
+_COMPACTION_SUMMARY_HEADING = "\n## Summary\n"
+
+
+def _description_input(content: str) -> str:
+    """The part of a memory its auto-description is written from.
+
+    The head, for every memory but one kind. A compaction checkpoint's head is
+    the hook's fixed preamble and then Claude Code's analysis, which walks the
+    session oldest first, so a description of the head names where the session
+    began. The checkpoint is rewritten in place at each compaction, so every
+    rewrite was described by the start of its window. Its current state is at
+    the end of the summary section (pending work, current work, the next
+    step), so a checkpoint is described from the end of the text after its
+    last ``## Summary`` heading, or from the end of the body when the heading
+    is missing (an older layout, or a summary the length cap cut off).
+    """
+    metadata, body = parse_frontmatter(content)
+    if metadata.get("source") != COMPACTION_SOURCE:
+        return content[:_DESCRIBE_CHARS]
+    _, heading, summary = body.rpartition(_COMPACTION_SUMMARY_HEADING)
+    return (summary if heading else body).strip()[-_DESCRIBE_CHARS:]
+
+
 def _description_prompt(content: str) -> str:
     """Build the description prompt (user content fenced as data, Tier B #5)."""
     words = 130 // _CHARS_PER_WORD
@@ -221,7 +251,7 @@ def _description_prompt(content: str) -> str:
         "it as such rather than as finished work. "
         f"Rules: ONE sentence of at most {words} words. {_ONELINER_RULES} "
         "Output ONLY the sentence.\n\n"
-        + _wrap_user_content_for_llm(content[:1500])
+        + _wrap_user_content_for_llm(_description_input(content))
     )
 
 

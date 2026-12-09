@@ -271,11 +271,22 @@ activity gate and is safe to run on the host on a plain weekly schedule:
 0 13 * * 0 cd /path/to/palinode && PALINODE_DIR=~/palinode venv/bin/python -m palinode.core.core_review >> logs/core-review.log 2>&1
 ```
 
+It also proposes project status changes from the derived active-projects
+index (PROGRAM.md § Active projects): `PROPOSE_PAUSE` for an active project
+with no memory written in `context.project_activity_days` (60), and
+`PROPOSE_RETIRE` for a project a hand-written index lists as active whose
+record is retired. With a hand index present, the report shows the derived
+list as a diff against it.
+
 It writes `{PALINODE_DIR}/logs/core-review-<date>.md` (a second run on the
 same day replaces it) and **changes no memory file**. The next session-start
 digest (`/context/prime`, `palinode_session_init`, `palinode prime` and the
 SessionStart hook) carries a one-line pointer to the newest report whenever it
-proposes anything; read it with `palinode_read`. `logs/` is never memory, so
+proposes anything, a project status change included; read it with `palinode_read`.
+When a core memory in scope has lapsed (its `expires_at` has passed, so it is
+no longer injected), the same digest carries one more line: how many have
+lapsed, and the newest report that lists them in its `expired` frontmatter, or,
+when none does yet, that `palinode review --core` lists them. `logs/` is never memory, so
 the report is not indexed, consolidated, linted or injected as core, and it is
 not committed.
 

@@ -197,6 +197,28 @@ def test_with_claude_config_dir_update_repairs_that_file(env, profile, monkeypat
     assert settings.read_bytes() == after
 
 
+def test_with_claude_config_dir_from_home_update_repairs_the_default_file(env, profile, monkeypatch):
+    """From $HOME, ~/.claude/settings.json is walked under the user file's rules with the variable set."""
+    home, _ = env
+    monkeypatch.chdir(home)
+    settings = home / ".claude" / "settings.json"
+    before = _install(settings, home / ".claude" / "hooks")
+
+    warned = _doctor(home, home)
+    assert not warned.passed
+    assert str(settings) in warned.message and "CLAUDE_PROJECT_DIR" in warned.message
+
+    report = _update()
+    assert str(settings) in report["settings_checked"]
+    assert [(r["path"], r["changes"]) for r in report["registrations"]] == [
+        (str(settings), [CHANGE_USER_FORM]),
+    ]
+    assert _commands(settings) == USER_FORM
+    assert [b.read_bytes() for b in _backups(settings)] == [before]
+    assert not (profile / "settings.json").exists()
+    assert _doctor(home, home).passed
+
+
 def test_the_unquoted_project_form_in_the_user_file_becomes_the_user_form(env, monkeypatch):
     home, _ = env
     monkeypatch.chdir(home)

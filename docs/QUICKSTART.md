@@ -166,7 +166,7 @@ processing scope described above.
 | `SessionStart` | `palinode-session-start.sh` | Primes a session with memory context. |
 | `UserPromptSubmit` | `palinode-user-prompt-submit.sh` | Recalls relevant memory before a prompt. |
 | `SessionEnd` | `palinode-session-end.sh` | Submits a floor summary: message count, a first-prompt topic hint bounded to 200 characters, and the last assistant reply capped at 2000 characters by default (`PALINODE_HOOK_ENDING_MAX_CHARS`; `0` disables the ending). |
-| `PostCompact` | `palinode-post-compact.sh` | Saves Claude Code’s compaction summary as a session checkpoint. |
+| `PostCompact` | `palinode-post-compact.sh` | Saves Claude Code’s compaction summary as a session checkpoint. Its auto-description is written from the end of the summary, where the session stood at that compaction. |
 
 To remove these hooks permanently, inspect all three registration locations:
 user `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when that is
