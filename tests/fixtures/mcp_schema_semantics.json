@@ -156,7 +156,7 @@
     "required": []
   },
   "palinode_doctor": {
-    "description": "Fast palinode health check (<500ms). Skips network probes and canary writes. Checks path integrity, config consistency, and env-var drift. Use this first; call palinode_doctor_deep when results are unclear.",
+    "description": "Fast palinode health check (<500ms). Skips network probes and canary writes. Checks path integrity, config consistency, and env-var drift. Use this first. If results are unclear, ask the operator to run `palinode doctor` on the server.",
     "params": {},
     "required": []
   },
@@ -241,6 +241,14 @@
       "core_only": {},
       "include_inbox": {},
       "include_other_projects": {},
+      "name": {},
+      "since_days": {},
+      "sort": {
+        "enum": [
+          "default",
+          "recent"
+        ]
+      },
       "where": {}
     },
     "required": []
@@ -363,10 +371,9 @@
     ]
   },
   "palinode_save": {
-    "description": "Save a memory (fact, decision, insight, project update) worth keeping across sessions. Requires exactly one of `type` or `ps=true`. On timeout the save may still have committed \u2014 palinode_search a distinctive phrase before retrying, or you'll duplicate it. `path` (e.g. team/x.md) names the file in place of <folder>/<slug>.md.",
+    "description": "Save a memory worth keeping across sessions. Requires exactly one of `type` or `ps=true`. On timeout it may still have committed: palinode_search a distinctive phrase before retrying, or you'll duplicate it. `path` (e.g. team/x.md) names the file instead of <folder>/<slug>.md.",
     "params": {
       "backed_by": {},
-      "claims": {},
       "confidence": {},
       "content": {},
       "contradicts": {},
@@ -388,7 +395,6 @@
       "ps": {},
       "slug": {},
       "source": {},
-      "sources": {},
       "title": {},
       "type": {
         "enum": [
@@ -412,7 +418,7 @@
     ]
   },
   "palinode_search": {
-    "description": "Search Palinode memory for relevant context about people, projects, decisions, insights, or research. Returns the most relevant memory file excerpts ranked by configured hybrid or lexical retrieval.",
+    "description": "Search Palinode memory (people, projects, decisions, insights, research). Returns the best-matching excerpts, one per file.",
     "params": {
       "category": {
         "enum": [

@@ -1,19 +1,19 @@
-"""MCP-surface parity for the ADR-015 write-semantics params.
+"""MCP-surface parity for ``palinode_blame``'s ``claims`` param.
 
 ADR-010 parity requires the MCP surface to expose — and forward to the API — the
-same capabilities as the REST/CLI surfaces. The write-semantics params
-(`update_policy` on save, `include_telemetry` on search) had no MCP-level test,
-so a renamed/dropped MCP arg or a key-name typo in `mcp.py` would ship green
-(the gap the swarm review flagged).
+same capabilities as the REST/CLI surfaces. The operations that have a spec
+(save, search, ...) get that from ``test_operation_spec.py``, which pins each
+MCP schema to its spec and checks every param is forwarded. ``blame`` is pinned
+here instead.
 
-Two layers per param:
+Two layers:
   - schema parity: `list_tools()` declares the param (catches a dropped/renamed
-    schema field or a broken enum).
-  - threading parity: `_dispatch_tool` forwards the param into the JSON body
-    posted to the API (catches a typo'd body key or a missing forward).
+    schema field).
+  - threading parity: `_dispatch_tool` forwards the param into the query sent
+    to the API (catches a typo'd key or a missing forward).
 
 The MCP layer is a thin async httpx wrapper over the REST API, so we mock
-`mcp._post` to CAPTURE the forwarded body — no live server needed (mirrors the
+`mcp._get` to CAPTURE the forwarded query — no live server needed (mirrors the
 timeout tests in test_mcp.py).
 """
 from __future__ import annotations
@@ -38,55 +38,7 @@ class _FakeResp:
         return self._payload
 
 
-@pytest.fixture()
-def captured_post(monkeypatch):
-    """Replace ``mcp._post`` with a capture that records (path, body) and
-    returns a benign 200. The dispatch reads response fields only via ``.get()``,
-    so a minimal payload suffices for both /save and /search."""
-    captured: dict[str, Any] = {}
-
-    async def _fake_post(path, json=None, timeout=30.0):
-        captured["path"] = path
-        captured["body"] = json or {}
-        payload = {"results": []} if path == "/search" else {"file_path": "/p/insights/x.md"}
-        return _FakeResp(payload)
-
-    monkeypatch.setattr(mcp, "_post", _fake_post)
-    return captured
-
-
-# ── schema parity: the params are declared on the tools ──────────────────────
-
-@pytest.mark.asyncio
-async def test_save_schema_declares_update_policy():
-    tools = {t.name: t for t in await list_tools()}
-    props = tools["palinode_save"].input_schema["properties"]
-    assert "update_policy" in props, "palinode_save schema dropped update_policy"
-    assert set(props["update_policy"].get("enum", [])) >= {"append", "replace"}, (
-        "update_policy enum must offer append + replace"
-    )
-
-
-@pytest.mark.asyncio
-async def test_save_schema_declares_epistemic():
-    tools = {t.name: t for t in await list_tools()}
-    props = tools["palinode_save"].input_schema["properties"]
-    assert "epistemic" in props, "palinode_save schema dropped epistemic"
-    assert set(props["epistemic"].get("enum", [])) >= {
-        "fact", "inference", "open_question", "unverified"
-    }, "epistemic enum must offer fact + inference + open_question + unverified"
-
-
-@pytest.mark.asyncio
-async def test_save_schema_declares_claims():
-    tools = {t.name: t for t in await list_tools()}
-    props = tools["palinode_save"].input_schema["properties"]
-    assert "claims" in props, "palinode_save schema dropped claims"
-    items = props["claims"].get("items", {})
-    assert set(items.get("required", [])) == {"text", "source_id", "span"}, (
-        "claims entries must require text + source_id + span"
-    )
-
+# ── schema parity: the param is declared on the tool ─────────────────────────
 
 @pytest.mark.asyncio
 async def test_blame_schema_declares_claims():
@@ -96,15 +48,7 @@ async def test_blame_schema_declares_claims():
     assert props["claims"].get("type") == "boolean"
 
 
-@pytest.mark.asyncio
-async def test_search_schema_declares_include_telemetry():
-    tools = {t.name: t for t in await list_tools()}
-    props = tools["palinode_search"].input_schema["properties"]
-    assert "include_telemetry" in props, "palinode_search schema dropped include_telemetry"
-    assert props["include_telemetry"].get("type") == "boolean"
-
-
-# ── threading parity: the params reach the API body ──────────────────────────
+# ── threading parity: the param reaches the API query ────────────────────────
 
 
 @pytest.mark.asyncio

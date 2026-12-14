@@ -31,7 +31,9 @@ memory ambient, MCP tools let the agent dig deeper on demand.
 | **Claude Desktop** | MCP | `palinode mcp-config --stdio` → paste into its config |
 | **Pi** | Native extension | [plugins/pi/README.md](../plugins/pi/README.md) — per-turn recall, priming, capture |
 | **Cline (CLI / SDK)** | Native plugin | [plugins/cline/README.md](../plugins/cline/README.md) — per-turn recall, priming, capture; `cline plugin install` |
-| **OpenClaw** | Native plugin + MCP | see the plugin's install guide ([plugin/INSTALL.md](../plugin/INSTALL.md)) |
+| **OpenClaw** | Native plugin + MCP | MCP: [AGENTS-AND-BOTS.md](AGENTS-AND-BOTS.md#openclaw); plugin: see its install guide ([plugin/INSTALL.md](../plugin/INSTALL.md)) |
+| **Hermes Agent** | MCP | [AGENTS-AND-BOTS.md](AGENTS-AND-BOTS.md#hermes-agent): `mcp_servers` in `~/.hermes/config.yaml`; the memory contract goes in `SOUL.md`, since Hermes does not use MCP server instructions |
+| **Hosted chat bots** | MCP over HTTP | [AGENTS-AND-BOTS.md](AGENTS-AND-BOTS.md#connecting-a-remote-bot): bearer token, pinned project, and a read-only facade for public-facing bots |
 | **Cursor** | Hooks + MCP + rules file | `palinode mcp-config --stdio`; `palinode init` also writes `.cursor/rules/palinode.md`, and `palinode init --cursor-hooks` installs session-start and per-prompt recall ([below](#cursor-hooks)) |
 | **Windsurf** | MCP | `palinode mcp-config --stdio` (or `--http` for a remote server) |
 | **Zed** | MCP | `palinode mcp-config --http` |

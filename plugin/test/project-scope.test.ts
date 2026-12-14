@@ -61,6 +61,9 @@ beforeEach(() => {
       if (controlsFail) return new Response("unavailable", { status: 503 });
       return Response.json({ allowed: true, project: body.automatic ? resolved : null });
     }
+    // An older server: prime answers without `text`, so core recall takes the
+    // legacy `/list` path these cases cover (prime: session-start-prime.test.ts).
+    if (url.pathname === "/context/prime") return Response.json({ core_memories: [] });
     if (url.pathname === "/search") {
       // Match the real API: only context scopes search; cwd/project are ignored.
       const scoped = body.context?.includes("project/home") && !body.include_other_projects;

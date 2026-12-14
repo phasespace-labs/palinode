@@ -25,6 +25,7 @@ that any procedure satisfies any regulation.
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import importlib
@@ -220,20 +221,23 @@ def _git_object_hits(root: str) -> list[str]:
         or os.path.isdir(os.path.join(root, "objects"))
     ):
         return []
-    listing = _git(root, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")
+    # One process for every object: ``--batch`` emits ``<oid> <type> <size>``,
+    # then exactly ``<size>`` bytes of content and a newline.
+    out = subprocess.run(
+        ["git", "-C", root, "cat-file", "--batch-all-objects", "--batch"],
+        capture_output=True, check=True,
+    ).stdout
+    needle = SENTINEL.encode()
     hits = []
-    for line in listing.stdout.splitlines():
-        if not line.strip():
-            continue
-        oid, otype = line.split()
-        if otype not in ("blob", "commit", "tag"):
-            continue
-        body = subprocess.run(
-            ["git", "-C", root, "cat-file", otype, oid],
-            capture_output=True, check=True,
-        ).stdout
-        if SENTINEL.encode() in body:
+    pos = 0
+    while pos < len(out):
+        header_end = out.index(b"\n", pos)
+        oid, otype, size = out[pos:header_end].decode().split()
+        start = header_end + 1
+        end = start + int(size)
+        if otype in ("blob", "commit", "tag") and needle in out[start:end]:
             hits.append(f"{otype} {oid}")
+        pos = end + 1
     return hits
 
 
@@ -293,22 +297,44 @@ def _sentinel_everywhere(root: str) -> dict[str, list[str]]:
 # ── fixture ──────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture()
-def erasure_fixture(tmp_path, monkeypatch):
-    """A disposable store seeded into every location a memory's text reaches.
+def _configure_store(monkeypatch, store_dir: Path) -> None:
+    """Point config at ``store_dir`` and drop env that would change the API."""
+    monkeypatch.setattr(config, "memory_dir", str(store_dir))
+    monkeypatch.setattr(config, "db_path", str(store_dir / ".palinode.db"))
+    monkeypatch.setattr(config.git, "auto_commit", True)
+    monkeypatch.delenv("PALINODE_PROJECT", raising=False)
+    for key in ("PALINODE_API_TOKEN", "PALINODE_API_TOKEN_FILE"):
+        monkeypatch.delenv(key, raising=False)
 
-    Returns ``(client, paths)`` where ``paths`` names the store, a bare
-    "controlled remote", a clone of it, and a filesystem backup taken before
-    any erasure. All four live under ``tmp_path``.
+
+@contextlib.contextmanager
+def _api_over(monkeypatch, store_dir: Path):
+    """A freshly loaded API app over ``store_dir``, embedding and scanning stubbed."""
+    import palinode.api.server as srv
+
+    srv = importlib.reload(srv)
+    srv._rate_counters.clear()
+    _redirect_retrieval_logger(monkeypatch, str(store_dir))
+    from fastapi.testclient import TestClient
+
+    try:
+        with (
+            patch("palinode.core.store.scan_memory_content", return_value=(True, "OK")),
+            patch("palinode.core.embedder.embed", side_effect=_hash_embed),
+        ):
+            with TestClient(srv.app, raise_server_exceptions=True) as client:
+                yield client
+    finally:
+        srv._rate_counters.clear()
+
+
+def _build_seeded_tree(root: Path) -> None:
+    """Seed a store, then take its controlled remote, clone and backup.
+
+    Everything lands under ``root``: the store, a bare "controlled remote", a
+    clone of it, and a filesystem backup taken before any erasure.
     """
-    # A watcher timer armed by an earlier test on this worker fires against
-    # whatever ``config.memory_dir`` names when it runs, which from here on is
-    # this store. Under ``pytest -n`` that test is a different neighbour each
-    # run; one committing mid-clone made the clone below fail with "failed to
-    # copy file ... No such file or directory" (a loose object renamed into
-    # place while the clone was copying the objects directory).
-    _quiesce_watchers()
-    store_dir = tmp_path / "store"
+    store_dir = root / "store"
     store_dir.mkdir()
     subprocess.run(["git", "init", "-q", str(store_dir)], check=True)
     _git(str(store_dir), "config", "user.email", "t@t.test")
@@ -322,57 +348,75 @@ def erasure_fixture(tmp_path, monkeypatch):
     (store_dir / ".gitignore").write_text(
         ".palinode.db*\n.palinode/\n.audit/\n", encoding="utf-8"
     )
-
-    monkeypatch.setattr(config, "memory_dir", str(store_dir))
-    monkeypatch.setattr(config, "db_path", str(store_dir / ".palinode.db"))
-    monkeypatch.setattr(config.git, "auto_commit", True)
-    monkeypatch.delenv("PALINODE_PROJECT", raising=False)
-    for key in ("PALINODE_API_TOKEN", "PALINODE_API_TOKEN_FILE"):
-        monkeypatch.delenv(key, raising=False)
-
-    import palinode.api.server as srv
-
-    srv = importlib.reload(srv)
-    srv._rate_counters.clear()
-    _redirect_retrieval_logger(monkeypatch, str(store_dir))
-    from fastapi.testclient import TestClient
-
-    with (
-        patch("palinode.core.store.scan_memory_content", return_value=(True, "OK")),
-        patch("palinode.core.embedder.embed", side_effect=_hash_embed),
-    ):
-        with TestClient(srv.app, raise_server_exceptions=True) as client:
+    with pytest.MonkeyPatch.context() as mp:
+        _configure_store(mp, store_dir)
+        with _api_over(mp, store_dir) as client:
             _seed(client, str(store_dir))
-
             _quiesce_watchers()  # the clone and the backup need a quiet tree
-            bare = tmp_path / "controlled-remote.git"
-            subprocess.run(
-                ["git", "clone", "--quiet", "--bare", str(store_dir), str(bare)],
-                check=True,
-            )
-            clone = tmp_path / "controlled-clone"
-            subprocess.run(
-                ["git", "clone", "--quiet", str(bare), str(clone)], check=True
-            )
-            _git(str(store_dir), "remote", "add", "origin", str(bare))
+    bare = root / "controlled-remote.git"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--bare", str(store_dir), str(bare)],
+        check=True,
+    )
+    clone = root / "controlled-clone"
+    subprocess.run(["git", "clone", "--quiet", str(bare), str(clone)], check=True)
+    _git(str(store_dir), "remote", "add", "origin", str(bare))
+    shutil.copytree(store_dir, root / "backup-before-erasure")
 
-            backup = tmp_path / "backup-before-erasure"
-            shutil.copytree(store_dir, backup)
 
-            try:
-                yield client, {
-                    "root": str(tmp_path),
-                    "store": str(store_dir),
-                    "remote": str(bare),
-                    "clone": str(clone),
-                    "backup": str(backup),
-                }
-            finally:
-                # A `/reindex` in the test body armed watcher timers that would
-                # otherwise fire during a later test, against a `memory_dir`
-                # that has moved on. Stop them while this store still exists.
-                _quiesce_watchers()
-    srv._rate_counters.clear()
+@pytest.fixture(scope="module")
+def _seeded_tree(tmp_path_factory):
+    """Build the seeded tree once per module; each test gets a fresh copy.
+
+    The tree is built in ``work`` and kept pristine in ``template``. Each test
+    replaces ``work`` with a copy of ``template``, so every absolute path the
+    seed recorded (remote URLs in git config, paths in the database and the
+    logs) is valid again for that test, and nothing one test did is visible
+    to the next.
+    """
+    # A watcher timer armed by an earlier test on this worker fires against
+    # whatever ``config.memory_dir`` names when it runs, which from here on is
+    # this store. Under ``pytest -n`` that test is a different neighbour each
+    # run; one committing mid-clone made the clone below fail with "failed to
+    # copy file ... No such file or directory" (a loose object renamed into
+    # place while the clone was copying the objects directory).
+    _quiesce_watchers()
+    work = tmp_path_factory.mktemp("erasure-work")
+    _build_seeded_tree(work)
+    template = tmp_path_factory.mktemp("erasure-template") / "tree"
+    shutil.copytree(work, template, symlinks=True)
+    return work, template
+
+
+@pytest.fixture()
+def erasure_fixture(_seeded_tree, monkeypatch):
+    """A disposable store seeded into every location a memory's text reaches.
+
+    Returns ``(client, paths)`` where ``paths`` names the store, a bare
+    "controlled remote", a clone of it, and a filesystem backup taken before
+    any erasure. All four live under ``paths["root"]``, a fresh copy of the
+    module's seeded template.
+    """
+    work, template = _seeded_tree
+    _quiesce_watchers()
+    shutil.rmtree(_inside(work, work))
+    shutil.copytree(template, work, symlinks=True)
+    store_dir = work / "store"
+    _configure_store(monkeypatch, store_dir)
+    with _api_over(monkeypatch, store_dir) as client:
+        try:
+            yield client, {
+                "root": str(work),
+                "store": str(store_dir),
+                "remote": str(work / "controlled-remote.git"),
+                "clone": str(work / "controlled-clone"),
+                "backup": str(work / "backup-before-erasure"),
+            }
+        finally:
+            # A `/reindex` in the test body armed watcher timers that would
+            # otherwise fire during a later test, against a `memory_dir`
+            # that has moved on. Stop them while this store still exists.
+            _quiesce_watchers()
 
 
 def _save(client, content: str, mtype: str, slug: str, **extra: Any) -> dict:

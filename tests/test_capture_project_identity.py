@@ -64,12 +64,29 @@ def context_defaults(monkeypatch):
     monkeypatch.setattr(config.context, "project_map", {})
 
 
+def _git_unavailable_to_the_server(monkeypatch) -> None:
+    # A server on another machine cannot run git on the client's paths.
+    monkeypatch.setattr(context_prime, "_git", lambda cwd, *args: None)
+
+
 @pytest.fixture(params=["local", "remote"])
 def server(request, monkeypatch, context_defaults):
     if request.param == "remote":
-        # A server on another machine cannot run git on the client's paths.
-        monkeypatch.setattr(context_prime, "_git", lambda cwd, *args: None)
+        _git_unavailable_to_the_server(monkeypatch)
     return request.param
+
+
+@pytest.fixture()
+def remote_server(monkeypatch, context_defaults):
+    """Only the ``remote`` server, for a client directory with no git identity.
+
+    There, ``local`` and ``remote`` take the same path: the hooks report that
+    git finds no repository, and the server never asks git itself. ``remote``
+    is the stronger case: it also fails if the hook stops reporting that,
+    where a local server would find out for itself.
+    """
+    _git_unavailable_to_the_server(monkeypatch)
+    return "remote"
 
 
 @pytest.fixture()
@@ -242,7 +259,7 @@ def test_a_clone_beside_the_repository_resolves_by_its_origin(
 # -- no git identity -------------------------------------------------------------------
 
 
-def test_a_directory_with_no_git_identity_records_no_project(mem, live_api, server, work, client):
+def test_a_directory_with_no_git_identity_records_no_project(mem, live_api, remote_server, work, client):
     sandbox = work / "sandbox-copy-3"
     sandbox.mkdir()
     _session_end(sandbox, live_api, client)
@@ -255,7 +272,7 @@ def test_a_directory_with_no_git_identity_records_no_project(mem, live_api, serv
 
 
 def test_a_pinned_project_still_names_a_directory_with_no_git_identity(
-    mem, live_api, server, work, client,
+    mem, live_api, remote_server, work, client,
 ):
     sandbox = work / "sandbox-copy-4"
     sandbox.mkdir()
@@ -268,7 +285,7 @@ def test_a_pinned_project_still_names_a_directory_with_no_git_identity(
 
 
 def test_a_project_map_entry_still_names_a_directory_with_no_git_identity(
-    mem, live_api, server, work, client, monkeypatch,
+    mem, live_api, remote_server, work, client, monkeypatch,
 ):
     sandbox = work / "sandbox-copy-5"
     sandbox.mkdir()
@@ -304,7 +321,7 @@ def test_an_older_hook_from_a_directory_with_no_git_identity(
 
 
 def test_a_read_from_a_directory_with_no_git_identity_keeps_its_basename_scope(
-    mem, live_api, server, work, client,
+    mem, live_api, remote_server, work, client,
 ):
     """Session start in a non-git directory still reads as that directory's project."""
     sandbox = work / "sandbox-copy-7"

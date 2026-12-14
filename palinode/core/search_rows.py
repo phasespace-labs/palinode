@@ -9,13 +9,12 @@ with the search module, which re-exports these names.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from palinode.core.agent_directed import withhold_agent_directed
 from palinode.core.config import config
 from palinode.core.path_guard import to_rel_path
-from palinode.core.ranker import parse_iso_utc, window_stamp
+from palinode.core.ranker import parse_iso_utc, since_days_after, window_stamp
 from palinode.core.tiers import apply_tier
 
 
@@ -27,14 +26,11 @@ def _compute_effective_date_after(req: Any) -> str | None:
     `now - since_days days`. If both are set, takes the later (later → more
     restrictive). If neither is set, returns None.
     """
-    derived = None
-    if req.since_days and req.since_days > 0:
-        threshold_dt = datetime.now(UTC) - timedelta(days=req.since_days)
-        derived = threshold_dt.isoformat().replace("+00:00", "Z")
+    derived = since_days_after(req.since_days)
     explicit = req.date_after
     if derived and explicit:
         explicit_dt = parse_iso_utc(explicit)
-        return derived if explicit_dt is None or threshold_dt > explicit_dt else explicit
+        return derived if explicit_dt is None or parse_iso_utc(derived) > explicit_dt else explicit
     return derived or explicit
 
 

@@ -133,103 +133,62 @@ def _restore_config(obj: object, snap: dict) -> None:
             setattr(obj, key, value)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_global_config():
-    """Restore the process-wide ``config`` singleton after every test.
+# ---------------------------------------------------------------------------
+# Per-test isolation.
+#
+# Every test pays for this, ~10,000 times a run, so it is one fixture rather
+# than a dozen: each separate autouse fixture costs pytest a setup and teardown
+# dispatch whether or not its body does anything. The guards are the same; each
+# is described where it is applied below. Seams that no test reassigns without
+# ``monkeypatch`` are patched once per session instead (``_session_seams``).
+# ---------------------------------------------------------------------------
 
-    ``palinode.core.config.config`` is a module-level singleton that ~30 fixtures
-    across the suite mutate (``config.memory_dir``, ``config.git.auto_commit``, …)
-    and often restore themselves after ``yield``. Pytest runs that teardown after
-    a test-body failure, but cannot register it when fixture setup mutates config
-    and then raises before reaching ``yield``. Without this earlier safety net,
-    that narrower failure can point later tests at a deleted ``tmp_path`` or
-    leave ``git.auto_commit`` off.
-
-    This runs before any test-module fixture and restores in a ``finally``, so
-    the setup-failure leak cannot escape a test. It is a safety net, not a
-    licence: a fixture that mutates global state should still use ``monkeypatch``
-    or register a finalizer before its first mutation.
-    """
-    from palinode.core.config import config
-
-    snapshot = _snapshot_config(config)
-    try:
-        yield
-    finally:
-        _restore_config(config, snapshot)
-
-
-@pytest.fixture(autouse=True)
-def _isolate_doctor_search_roots(
-    request: pytest.FixtureRequest,
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    _isolate_global_config,
-) -> None:
-    """Keep doctor filesystem discovery inside each test's temp directory.
-
-    An empty ``config.doctor.search_roots`` enables the production fallback,
-    which includes the user's entire home directory. Tests that invoke doctor
-    through the process-wide config must never inherit that machine-dependent
-    behavior: it is slow, can discover a developer's real databases, and makes
-    wall-clock results depend on the size of ``$HOME``.
-
-    A test that specifically covers the production fallback may opt out with
-    ``@pytest.mark.doctor_real_search_roots``. Keep that marker narrow: ordinary
-    doctor behavior tests should provide explicit roots instead.
-    """
-    if request.node.get_closest_marker("doctor_real_search_roots") is not None:
-        return
-
-    from palinode.core.config import config
-
-    monkeypatch.setattr(config.doctor, "search_roots", [str(tmp_path)])
+# Developer environment a test must never inherit. Unset for the duration of
+# each test and put back afterwards; a test that covers one sets it itself.
+#
+# ``CODEX_HOME`` / ``CLAUDE_CONFIG_DIR``: hook discovery (``palinode hooks``,
+# doctor's ``hooks_current``, ``controls status``, ``palinode init --hook``)
+# honours them before ``~/.codex`` and ``~/.claude``, and a wrapper-launched
+# session often exports them. Unset, the fake ``HOME`` a test sets decides.
+#
+# ``PALINODE_MCP_SURFACE`` / ``PALINODE_MCP_READ_ONLY``: win over the config,
+# so the developer's surface or read-only setting would leak into MCP tests.
+_ENV_UNSET_PER_TEST = (
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "PALINODE_MCP_SURFACE",
+    "PALINODE_MCP_READ_ONLY",
+)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_codex_home(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never read the developer's real Codex config.
-
-    Hook discovery (``palinode hooks``, doctor's ``hooks_current``, ``controls
-    status``) honours ``$CODEX_HOME`` before ``~/.codex``, and a machine that
-    runs Codex through a wrapper often exports it. Unset, the fake ``HOME`` a
-    test sets decides where Codex's user layer is, as it does for Claude Code.
-    A test that covers ``CODEX_HOME`` sets it itself.
-    """
-    monkeypatch.delenv("CODEX_HOME", raising=False)
+def _no_backoff_sleep(_seconds: float) -> None:
+    return None
 
 
-@pytest.fixture(autouse=True)
-def _isolate_claude_config_dir(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never read the developer's real Claude Code profile.
+@pytest.fixture(scope="session", autouse=True)
+def _session_seams():
+    """Patch, once, the module seams every test wants the same way.
 
-    Hook discovery and ``palinode init --hook`` take Claude Code's user
-    settings from ``$CLAUDE_CONFIG_DIR`` before ``~/.claude``, and a session
-    launched by a wrapper may export it. A test that covers it
-    sets it itself.
-    """
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    *Warm embed gate.* The cold-embed gate in ``palinode.indexer.reconcile``
+    (``_embeds_deferred``) probes the configured Ollama the first time a process
+    indexes anything; with none under test every mocked-embedder test would
+    take the deferred (FTS-only) path. Default to a proven-warm path;
+    cold-path tests (``test_cold_save_fast_return.py``) re-patch explicitly.
 
+    *Scalar embed bridge.* Write-path tests historically replace the public
+    ``embed()`` seam to model success, outage and partial failure. Production
+    reconciliation calls ``embed_many()``; when a test has replaced
+    ``embed()``, route the batch through that replacement so the test still
+    exercises its intended condition instead of contacting a real Ollama.
+    Tests that patch ``embed_many()`` directly override this normally.
 
-@pytest.fixture(autouse=True)
-def _warm_embed_gate(monkeypatch):
-    from palinode.indexer import reconcile as reconcile_mod
-
-    monkeypatch.setattr(reconcile_mod, "_embeds_deferred", lambda client: False)
-
-
-@pytest.fixture(autouse=True)
-def _bridge_scalar_embed_test_doubles(monkeypatch):
-    """Keep existing scalar embed test doubles valid after batching.
-
-    Write-path tests historically replace the public ``embed()`` seam to
-    model success, outage, and partial failure. Production reconciliation now
-    calls ``embed_many()``; when a test replaces ``embed()``, route the batch
-    dynamically through that replacement so the test still exercises its
-    intended condition instead of contacting a developer's Ollama instance.
-    Tests that patch ``embed_many()`` directly override this bridge normally.
+    Session scope is safe because the bridge decides per call (it compares
+    ``embedder.embed`` against the original at call time) and every test that
+    replaces either seam does so through ``monkeypatch``, which restores the
+    session value on teardown. No test reloads either module.
     """
     from palinode.core import embedder
+    from palinode.indexer import reconcile as reconcile_mod
 
     original_embed = embedder.embed
     original_embed_many = embedder.embed_many
@@ -239,69 +198,142 @@ def _bridge_scalar_embed_test_doubles(monkeypatch):
             return [embedder.embed(text) for text in texts]
         return original_embed_many(texts)
 
-    monkeypatch.setattr(embedder, "embed_many", embed_many)
+    patcher = pytest.MonkeyPatch()
+    patcher.setattr(reconcile_mod, "_embeds_deferred", lambda client: False)
+    patcher.setattr(embedder, "embed_many", embed_many)
+    try:
+        yield
+    finally:
+        patcher.undo()
+
+
+class _TestDirs:
+    """Fresh, empty directories for tests that never ask for ``tmp_path``.
+
+    ``tmp_path`` is a fixture with its own setup, name sanitising and numbered
+    directory bookkeeping; forcing it on every test, most of which never touch
+    disk, was a measurable share of the per-test overhead. A test that does not
+    request ``tmp_path`` still gets a directory of its own, unique for the
+    session and created empty, so the config it sees points nowhere shared.
+    """
+
+    def __init__(self, root: pathlib.Path) -> None:
+        self._root = root
+        self._count = 0
+
+    def fresh(self) -> pathlib.Path:
+        self._count += 1
+        path = self._root / str(self._count)
+        path.mkdir()
+        return path
+
+
+@pytest.fixture(scope="session")
+def _test_dirs(tmp_path_factory: pytest.TempPathFactory) -> _TestDirs:
+    return _TestDirs(tmp_path_factory.mktemp("test-dirs"))
 
 
 @pytest.fixture(autouse=True)
-def _isolated_rate_counters(request: pytest.FixtureRequest) -> dict:
-    """Clear the process-wide limiter while arming restoration first."""
+def _per_test_isolation(request: pytest.FixtureRequest, _test_dirs, _default_db_path):
+    """Isolate one test from the process-wide state the suite shares.
+
+    In order:
+
+    1. **Config singleton.** ``palinode.core.config.config`` is module-level
+       state that ~30 fixtures mutate (``config.memory_dir``,
+       ``config.git.auto_commit``, …), often restoring it after ``yield``.
+       Pytest cannot register that teardown when fixture setup mutates config
+       and then raises before ``yield``, which pointed later tests at a deleted
+       ``tmp_path`` or left ``git.auto_commit`` off. The snapshot is taken
+       before anything else here and restored in ``finally``, so the
+       setup-failure leak cannot escape a test. It is a safety net, not a
+       licence: a fixture that mutates global state should still use
+       ``monkeypatch`` or register a finalizer before its first mutation.
+    2. **Environment** in ``_ENV_UNSET_PER_TEST``, unset for the test.
+    3. **Full MCP surface.** The shipped default is ``core``, and a core server
+       refuses every other tool. Most MCP tests exercise one full-surface
+       tool's behaviour, not the surface, so they run on ``full``. A test about
+       the surface or the default sets ``PALINODE_MCP_SURFACE`` (which wins over
+       the config) or reads a fresh ``Config()``.
+    4. **Store paths.** ``config.memory_dir`` and ``config.db_path`` point at
+       the test's own directory: ``tmp_path`` when the test (or any fixture it
+       uses) asks for it, otherwise a fresh empty directory from
+       ``_test_dirs``. The process defaults are the developer's real store
+       (``~/palinode``) and database. ``db_path`` is resolved to an absolute
+       path when config loads, so a fixture that patches only ``memory_dir``
+       does *not* move it; redirecting both per test kills the whole class
+       rather than patching offenders one at a time. A test that wants other
+       paths overrides these, because its own patch runs afterwards.
+    5. **Doctor search roots.** An empty ``config.doctor.search_roots``
+       enables the production fallback, which walks the user's entire home
+       directory: slow, machine-dependent, and able to discover a developer's
+       real databases. It is pinned to the same test directory. A test that
+       covers the fallback opts out with
+       ``@pytest.mark.doctor_real_search_roots``; keep that marker narrow.
+    6. **Ollama backoff.** There is no Ollama under test, so a request that
+       reaches the real embedder fails with a connect error and the shared
+       client backs off before each retry: about five seconds of sleeping per
+       call, for the same refusal. The retries still happen and the circuit
+       still opens; only the wait is gone. Patched per test because some
+       tests swap the shared client. Tests of the backoff itself build their
+       own ``OllamaClient`` with an injected ``sleep``.
+    7. **Rate limiter.** The process-wide counters are cleared for the test
+       and restored afterwards.
+    8. **Default database guard.** See ``_check_default_db_untouched``.
+    """
+    from palinode.api import rate_limit
+    from palinode.core import ollama_client
+    from palinode.core.config import config
+
+    snapshot = _snapshot_config(config)
+    saved_env: dict[str, str] = {}
+    client = saved_sleep = None
+    counters = rate_limit._rate_counters
+    saved_counters = None
+    guard_before = None
+    try:
+        for name in _ENV_UNSET_PER_TEST:
+            if name in os.environ:
+                saved_env[name] = os.environ.pop(name)
+
+        config.tool_surface = "full"
+        config.mcp_read_only = False
+
+        if "tmp_path" in request.fixturenames:
+            test_dir = request.getfixturevalue("tmp_path")
+        else:
+            test_dir = _test_dirs.fresh()
+        config.memory_dir = str(test_dir)
+        config.db_path = str(test_dir / ".palinode.db")
+        if request.node.get_closest_marker("doctor_real_search_roots") is None:
+            config.doctor.search_roots = [str(test_dir)]
+
+        client = ollama_client.get_ollama_client()
+        saved_sleep = client._sleep
+        client._sleep = _no_backoff_sleep
+
+        saved_counters = counters.copy() if counters else {}
+        counters.clear()
+
+        guard_before = _default_db_stamp(request, _default_db_path)
+        yield
+        _check_default_db_untouched(request, _default_db_path, guard_before)
+    finally:
+        if saved_counters is not None:
+            counters.clear()
+            counters.update(saved_counters)
+        if client is not None:
+            client._sleep = saved_sleep
+        os.environ.update(saved_env)
+        _restore_config(config, snapshot)
+
+
+@pytest.fixture
+def _isolated_rate_counters() -> dict:
+    """The process-wide limiter counters, already cleared for this test."""
     from palinode.api import rate_limit
 
-    counters = rate_limit._rate_counters
-    saved = counters.copy()
-
-    def restore() -> None:
-        counters.clear()
-        counters.update(saved)
-
-    request.addfinalizer(restore)
-    counters.clear()
-    return counters
-
-
-@pytest.fixture(autouse=True)
-def _isolate_db_path(tmp_path, monkeypatch):
-    """Point ``config.db_path`` at this test's ``tmp_path`` by default.
-
-    ``db_path`` is resolved to an **absolute** path when config loads, so a
-    fixture that patches ``config.memory_dir`` does *not* move it — the store
-    still opens at the process default. That default is the developer's real
-    database, and tests were both writing to it and silently depending on its
-    existence and schema.
-
-    Redirecting per-test kills the whole class rather than patching offenders
-    one at a time: three separate files had it, in two different shapes, and
-    which ones were visible depended on whether the default file already
-    existed on that machine. A test that wants a specific ``db_path`` still
-    overrides this, because its own patch runs afterwards.
-
-    ``tmp_path`` is the same directory most fixtures already use for
-    ``memory_dir``, so the database lands inside the memory dir exactly as it
-    would in production.
-    """
-    from palinode.core.config import config
-
-    monkeypatch.setattr(config, "db_path", str(tmp_path / ".palinode.db"))
-
-
-@pytest.fixture(autouse=True)
-def _isolate_memory_dir(tmp_path, monkeypatch):
-    """Point ``config.memory_dir`` at this test's ``tmp_path`` by default.
-
-    The ``_isolate_db_path`` argument, one directory up. The process default
-    is the developer's real memory store (``~/palinode``), and a command that
-    writes into ``config.memory_dir`` without being told otherwise writes
-    *there*. That stayed invisible while nothing but the database was written
-    outside a fixture's ``tmp_path``; ``palinode init`` provisioning
-    ``specs/prompts/`` into the store is the first command that does, and
-    every existing ``init`` test invokes it.
-
-    Same override rule as ``db_path``: a test that patches ``memory_dir``
-    itself runs afterwards and wins.
-    """
-    from palinode.core.config import config
-
-    monkeypatch.setattr(config, "memory_dir", str(tmp_path))
+    return rate_limit._rate_counters
 
 
 @pytest.fixture(scope="session")
@@ -333,19 +365,42 @@ _TESTS_ROOT = pathlib.Path(__file__).resolve().parent
 # suite that finds the guard inconvenient is the offender the guard is for.
 _DEFAULT_DB_GUARD_EXEMPT_DIRS = ("live",)
 
+# Exemption per test module path: every test in a module shares the answer,
+# so the path is resolved once per module rather than once per test.
+_EXEMPT_BY_MODULE: dict[object, bool] = {}
+
 
 def _exempt_from_default_db_guard(item: pytest.Item) -> bool:
     """True when *item* lives under an exempt suite directory."""
+    path = getattr(item, "path", None)
+    cached = _EXEMPT_BY_MODULE.get(path)
+    if cached is not None:
+        return cached
     try:
         relative = item.path.resolve().relative_to(_TESTS_ROOT)
     except (AttributeError, ValueError):
-        return False
-    return bool(relative.parts) and relative.parts[0] in _DEFAULT_DB_GUARD_EXEMPT_DIRS
+        exempt = False
+    else:
+        exempt = bool(relative.parts) and relative.parts[0] in _DEFAULT_DB_GUARD_EXEMPT_DIRS
+    if path is not None:
+        _EXEMPT_BY_MODULE[path] = exempt
+    return exempt
 
 
-@pytest.fixture(autouse=True)
-def _no_writes_to_the_default_db(request, _default_db_path):
-    """Fail the test that opens a store at the *process default* db path.
+def _default_db_stamp(request: pytest.FixtureRequest, default_db: pathlib.Path | None):
+    """``(exists, mtime)`` of the default database, or None when unguarded."""
+    if default_db is None or _exempt_from_default_db_guard(request.node):
+        return None
+    try:
+        return True, default_db.stat().st_mtime_ns
+    except FileNotFoundError:
+        return False, 0.0
+
+
+def _check_default_db_untouched(
+    request: pytest.FixtureRequest, default_db: pathlib.Path | None, before
+) -> None:
+    """Fail the test that opened a store at the *process default* db path.
 
     ``config.db_path`` is resolved to an **absolute** path when config loads.
     Patching ``config.memory_dir`` afterwards therefore does NOT move it — the
@@ -367,22 +422,15 @@ def _no_writes_to_the_default_db(request, _default_db_path):
     resolved default is the whole point of the suite. ``tests/`` and
     ``tests/integration/`` stay guarded; see that constant for why.
     """
-    if _default_db_path is None or _exempt_from_default_db_guard(request.node):
-        yield
+    if before is None:
         return
-
-    def _stamp() -> tuple[bool, float]:
-        try:
-            return True, _default_db_path.stat().st_mtime_ns
-        except FileNotFoundError:
-            return False, 0.0
-
-    before = _stamp()
-    yield
-    after = _stamp()
+    try:
+        after = (True, default_db.stat().st_mtime_ns)
+    except FileNotFoundError:
+        after = (False, 0.0)
     if after != before:
         pytest.fail(
-            f"{request.node.nodeid} wrote to {_default_db_path} — the process "
+            f"{request.node.nodeid} wrote to {default_db} — the process "
             "default database. It opened a store without redirecting "
             "`config.db_path`, which is absolute and unaffected by patching "
             "`config.memory_dir`. Patch both:\n"

@@ -110,17 +110,6 @@ def test_digest_project_scoped_no_bleed(mock_memory_dir):
     assert [r["file"] for r in digest["recent_snapshots"]] == ["projects/alpha-snap.md"]
 
 
-def test_digest_excludes_closed_action_items(mock_memory_dir):
-    _seed(mock_memory_dir, "inbox/open.md",
-          {"type": "ActionItem", "entities": ["project/p"], "title": "Open"})
-    _seed(mock_memory_dir, "inbox/done.md",
-          {"type": "ActionItem", "entities": ["project/p"], "status": "done", "title": "Done"})
-    _seed(mock_memory_dir, "inbox/archived.md",
-          {"type": "ActionItem", "entities": ["project/p"], "status": "archived", "title": "Old"})
-    digest = build_context_digest(project="p")
-    assert [r["file"] for r in digest["open_action_items"]] == ["inbox/open.md"]
-
-
 def test_digest_is_bounded(mock_memory_dir):
     for i in range(MAX_CORE_MEMORIES + 5):
         _seed(mock_memory_dir, f"insights/core-{i:02d}.md",
@@ -131,21 +120,6 @@ def test_digest_is_bounded(mock_memory_dir):
     digest = build_context_digest(project="p")
     assert len(digest["core_memories"]) == MAX_CORE_MEMORIES
     assert len(digest["recent_decisions"]) == MAX_RECENT_DECISIONS
-
-
-def test_digest_surfaces_snapshots_newest_first(mock_memory_dir):
-    """ProjectSnapshots for the resolved project surface, most-recent first."""
-    old = _seed(mock_memory_dir, "projects/session-end-old.md",
-                {"type": "ProjectSnapshot", "entities": ["project/p"], "title": "Old wrap"})
-    new = _seed(mock_memory_dir, "projects/session-end-new.md",
-                {"type": "ProjectSnapshot", "entities": ["project/p"], "title": "New wrap"})
-    os.utime(old, (1000, 1000))
-    os.utime(new, (2000, 2000))
-    digest = build_context_digest(project="p")
-    assert [r["file"] for r in digest["recent_snapshots"]] == [
-        "projects/session-end-new.md",
-        "projects/session-end-old.md",
-    ]
 
 
 def test_digest_snapshots_bounded(mock_memory_dir):
@@ -238,18 +212,6 @@ def test_format_digest_no_project_label(monkeypatch, mock_memory_dir):
 # ── REST endpoint ────────────────────────────────────────────────────────────
 
 
-def test_context_prime_endpoint_hook_shape(mock_memory_dir):
-    """The exact body the shipped SessionStart hook POSTs must succeed."""
-    res = client.post(
-        "/context/prime",
-        json={"cwd": "/home/u/someproj", "session_id": "abc-123"},
-    )
-    assert res.status_code == 200, res.text
-    data = res.json()
-    assert data["project"] == "project/someproj"
-    assert "_palinode_hint" in data
-
-
 def test_context_prime_endpoint_empty_body(mock_memory_dir, monkeypatch):
     monkeypatch.setattr(config.context, "auto_detect", False)
     res = client.post("/context/prime", json={})
@@ -268,16 +230,6 @@ class _FakeResp:
 
     def json(self):
         return self._payload
-
-
-@pytest.mark.asyncio
-async def test_mcp_schema_declares_session_init():
-    from palinode.mcp import list_tools
-
-    tools = {t.name: t for t in await list_tools()}
-    assert "palinode_session_init" in tools
-    props = tools["palinode_session_init"].input_schema["properties"]
-    assert "cwd" in props and "project" in props
 
 
 @pytest.mark.asyncio

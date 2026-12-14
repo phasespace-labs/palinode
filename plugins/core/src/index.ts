@@ -1,6 +1,6 @@
 /**
  * palinode-plugin-core — the shared TypeScript core for Palinode's harness
- * plugins (ADR-019 delivery adapters; extracted on the third plugin per #1002).
+ * plugins (ADR-019 delivery adapters; extracted on the third plugin).
  *
  * Everything here is a plain function over an injected `fetch`, so the whole
  * recall/prime/capture surface is testable without any harness installed.
@@ -24,7 +24,7 @@
  *   - Silence is the common case and must be free: no recall → no message.
  *   - Injected recall is bounded: few results, tight snippets, total cap.
  *
- * THE ONE INVARIANT THIS CORE OWNS (ADR-019 §4, #1002): everything this
+ * THE ONE INVARIANT THIS CORE OWNS (ADR-019 §4): everything this
  * module produces for injection is a *message body*. There is no function
  * here that yields a system prompt, and no binding may route these strings
  * into one. Model providers cache the prompt as a strict prefix
@@ -405,7 +405,7 @@ const RESOLVE_MIN_CHARS = 300;
 export const RESOLUTION_DEADLINE_MARKER =
   "_resolution unavailable (deadline) — the memories below are unresolved search " +
   "hits: a replacement or an open conflict may exist that was not checked. " +
-  "Call palinode_resolve before relying on one._";
+  "Call palinode_search with resolve=linked before relying on one._";
 
 /** The marker a contested row carries in every payload the server renders —
  *  the digest's qualifier and the bundle's contested section both use it. A
@@ -727,9 +727,15 @@ function coreQualifiers(row: CoreDigestRow): string {
 }
 
 /**
- * Session-start priming: prime the server-side session and return a bounded
- * digest of the `core: true` memories in this session's scope — or null when
- * there are none.
+ * Session-start priming: prime the server-side session and return the
+ * session-start text the server rendered for this client — or null when there
+ * is nothing to inject.
+ *
+ * The server renders every section it selected (recent snapshots, core
+ * memories, projects, recent decisions, open action items) and packs them to
+ * `client`'s budget and to `coreMaxChars`, which it is sent as the caller's
+ * ceiling. An older server sends no `text`; then the core memories are
+ * rendered here, as before.
  *
  * Deliberately NOT routed through bounded resolution (see the routing contract
  * on `buildRecallContext`): a startup digest is orientation — "here is what
@@ -743,16 +749,26 @@ export async function buildCoreDigest(
   fetchFn: FetchFn = fetch,
   cwd: string = process.cwd(),
   sessionId = "",
+  client?: string,
 ): Promise<string | null> {
-  // One request: /context/prime is the session's scoped digest. Its core
-  // memories were selected at the server's visibility choke point, so a core
-  // memory tagged to another project (or retired, private, restricted) is
-  // already withheld. No usable response injects nothing.
-  const primed = await apiJson(cfg, fetchFn, "/context/prime", {
-    body: { cwd: clientCwd(cwd), session_id: sessionId },
-  });
+  // One request: /context/prime is the session's scoped digest. Its rows
+  // were selected at the server's visibility choke point, so a memory tagged
+  // to another project (or retired, private, restricted) is already withheld.
+  // No usable response injects nothing.
+  const body: Record<string, unknown> = { cwd: clientCwd(cwd), session_id: sessionId };
+  if (client) body.client = client;
+  if (cfg.coreMaxChars > 0) body.max_chars = cfg.coreMaxChars;
+  const primed = await apiJson(cfg, fetchFn, "/context/prime", { body });
 
   if (cfg.coreMaxFiles <= 0) return null;
+
+  const text = primed && typeof primed === "object"
+    ? (primed as { text?: unknown }).text : undefined;
+  if (typeof text === "string") {
+    // The server's own rendering, already packed under coreMaxChars. The
+    // trim is a backstop that lands between rows if it ever has to act.
+    return text ? trimToUnitBoundary(text, cfg.coreMaxChars) : null;
+  }
 
   const rows = primed && typeof primed === "object"
     ? (primed as { core_memories?: unknown }).core_memories : undefined;

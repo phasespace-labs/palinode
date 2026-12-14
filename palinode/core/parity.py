@@ -268,6 +268,8 @@ REGISTRY: tuple[Operation, ...] = (
         # shorthands. The CLI surfaces `sources` and `claims` as the repeatable
         # --cite REF::QUOTE and --claim TEXT::REF::QUOTE flags, `metadata` as
         # --metadata-json, and `priority` also as --important / --critical.
+        # MCP does not advertise `sources`, `claims` or `set_type`: the spec's
+        # `surfaces` records why, and the parity checks honour it.
         canonical_params=_from_spec(_SPEC_SAVE),
         cli_command="save",
         mcp_tool="palinode_save",
@@ -453,7 +455,9 @@ REGISTRY: tuple[Operation, ...] = (
     # ── context_prime (ADR-012 Layer 4) ─────────────────────────────────────
     # Session-start context digest. cwd resolves the project scope (ADR-008
     # resolution); project overrides. REST additionally accepts session_id
-    # (SessionStart-hook compat, reserved) — a superset, not drift.
+    # (SessionStart-hook compat, reserved), and the hook and plugin adapters'
+    # `client` and `max_chars` (which budget the rendered `text`) — a
+    # superset, not drift.
     Operation(
         name="context_prime",
         canonical_params=(

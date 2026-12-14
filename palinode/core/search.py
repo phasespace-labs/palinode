@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from palinode.core import embedder, store
 from palinode.core.config import config
+from palinode.core.ranker import fold_sections
 from palinode.core.scope import effective_project_scope, search_scope_chain
 from palinode.core.search_rows import (
     _apply_tier,
@@ -425,10 +426,12 @@ class _Search:
             ),
             recent_limit,
             want=self.limit,
-            # list_recent allow-filters types but has no deny param.
-            eligible=lambda rows: self._undated(_filter_min_priority(
+            # list_recent allow-filters types but has no deny param. It lists
+            # sections, so one file per hit is applied here, as the ranker
+            # applies it on the query path.
+            eligible=lambda rows: fold_sections(self._undated(_filter_min_priority(
                 _filter_type_deny(rows, _list(q.type_deny)), q.min_priority,
-            )),
+            ))),
             other_projects=self.other_withheld,
             stats=self.window,
             automatic=self.automatic,
@@ -647,6 +650,11 @@ def _row_key(row: dict[str, Any]) -> tuple[Any, ...]:
     return (row.get("id"), row.get("file_path"), row.get("section_id"))
 
 
+def _folded(row: dict[str, Any]) -> int:
+    value = row.get("more_sections")
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _fetch_visible(
     chain,
     run,
@@ -672,8 +680,9 @@ def _fetch_visible(
 
     The window therefore **pages**: while fewer than ``want`` rows survive, it
     is fetched again ``_VISIBILITY_OVERFETCH`` times wider, until enough
-    survive, the store returns fewer rows than asked (nothing lies behind it),
-    or the window reaches :func:`_window_cap`. When the first window is
+    survive, the store returns fewer rows than asked, counting the sections
+    folded into them (nothing lies behind it), or the window reaches
+    :func:`_window_cap`. When the first window is
     enough — the overwhelmingly common case — this is a single fetch with
     today's exact limits and today's exact ranking.
 
@@ -712,8 +721,12 @@ def _fetch_visible(
     n = base_limit
     while True:
         fetched = run(n, **fetch_options)
+        # The window is spent in sections: a hit the ranker folded other
+        # sections into used them up, so a slate of few files can still have
+        # more files behind it.
+        consumed = len(fetched) + sum(_folded(row) for row in fetched)
         rows = gate(fetched)
-        exhausted = len(fetched) < n
+        exhausted = consumed < n
         if len(rows) >= want or exhausted or n >= cap:
             break
         n = min(n * _VISIBILITY_OVERFETCH, cap)

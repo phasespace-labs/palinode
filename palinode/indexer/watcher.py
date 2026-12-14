@@ -19,6 +19,7 @@ import threading
 import urllib.request
 
 from palinode.core import store, parser, embedder, cross_refs  # noqa: F401  (embedder re-exported for test patches)
+from palinode.core.auth import load_api_token
 from palinode.core.config import config
 from palinode.core.log_files import LazyDirFileHandler
 from palinode.core.skip_dirs import is_skipped_path
@@ -56,6 +57,22 @@ def _utc_now() -> datetime:
     """Return a timezone-aware UTC timestamp."""
     return datetime.now(UTC)
 
+
+
+def _generate_summaries_request(url: str) -> urllib.request.Request:
+    """A ``POST /generate-summaries`` request carrying the API bearer when one is set.
+
+    The API's bearer middleware has no loopback exemption, so on a
+    token-protected API an unauthenticated call from the watcher is refused
+    with 401 and missing descriptions are never filled. The token comes from
+    the same loader the middleware is configured from. Callers pass a
+    loopback URL built from constants or config, never user input.
+    """
+    headers = {}
+    token = load_api_token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return urllib.request.Request(url, method="POST", headers=headers)  # nosec B310
 
 class JsonlFormatter(logging.Formatter):
     """Logging formatter that emits one JSON object per record (JSONL)."""
@@ -207,7 +224,7 @@ schedules summary and description generation."""
         logger.info("Triggering POST /generate-summaries from watcher...")
         try:
             # B310 rationale - hardcoded loopback URL to local palinode-api; no user-controlled scheme
-            req = urllib.request.Request("http://127.0.0.1:6340/generate-summaries", method="POST")  # nosec B310
+            req = _generate_summaries_request("http://127.0.0.1:6340/generate-summaries")
             urllib.request.urlopen(req, timeout=300)  # nosec B310
         except Exception as e:
             logger.warning(f"Failed to trigger /generate-summaries process: {e}")
@@ -251,9 +268,8 @@ schedules summary and description generation."""
             api_port = config.services.api.port
             api_host = config.services.api.host
             # B310 rationale: loopback URL derived from config, not user input
-            fill_req = urllib.request.Request(  # nosec B310
-                f"http://{api_host}:{api_port}/generate-summaries",
-                method="POST",
+            fill_req = _generate_summaries_request(
+                f"http://{api_host}:{api_port}/generate-summaries"
             )
             urllib.request.urlopen(fill_req, timeout=120)  # nosec B310
             logger.info("Watcher: description retry POST /generate-summaries completed")

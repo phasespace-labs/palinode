@@ -39,6 +39,7 @@ and friends keep resolving for existing callers and tests.
 from __future__ import annotations
 
 import math
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Callable
 
@@ -102,6 +103,18 @@ def window_stamp(metadata: Any, fallback: Any = None) -> Any:
         if parse_iso_utc(value) is not None:
             return value
     return None
+
+
+def since_days_after(since_days: int | None) -> str | None:
+    """The ``date_after`` a ``since_days`` window means: now less N days, UTC.
+
+    ``None`` when the window is off (unset, zero or negative), so search and
+    list read the same N as the same cutoff.
+    """
+    if not since_days or since_days <= 0:
+        return None
+    threshold = datetime.now(UTC) - timedelta(days=since_days)
+    return threshold.isoformat().replace("+00:00", "Z")
 
 
 def in_date_window(updated: Any, date_after: str | None, date_before: str | None) -> bool:
@@ -195,6 +208,87 @@ def _best_visible_score(
     return 0.0
 
 
+def _candidate_key(r: dict[str, Any]) -> str:
+    """A candidate's identity across both arms: its file and section."""
+    return f"{r['file_path']}#{r.get('section_id', 'root')}"
+
+
+#: A section's own heading line, as the parser writes it at the top of the chunk.
+_HEADING_LINE = re.compile(r"\s*#{1,6}[ \t]+([^\n]+?)[ \t#]*(?:\n|$)")
+
+
+def _section_heading(row: dict[str, Any]) -> str:
+    """The heading a folded section is named by: its own heading line, else its id.
+
+    The text before a file's first heading has no heading of its own; the
+    parser calls it ``root``, which is named here for a reader.
+    """
+    match = _HEADING_LINE.match(str(row.get("content") or ""))
+    if match:
+        return match.group(1)
+    section = str(row.get("section_id") or "root")
+    return "top of file" if section == "root" else section
+
+
+def fold_sections(
+    rows: list[dict[str, Any]],
+    *,
+    cap: int | None = None,
+    gap: float | None = None,
+) -> list[dict[str, Any]]:
+    """One hit per file: keep each file's best rows and fold the rest into it.
+
+    ``rows`` are in rank order, best first. Up to ``cap`` rows of one file are
+    kept (``config.search.max_chunks_per_file`` when ``None``; ``0`` = no
+    cap). With ``gap``, a row scoring more than that below its file's best is
+    folded even under the cap. Kept rows stay in their rank order and keep
+    their own scores.
+
+    A file's first row records what was folded into it: ``more_sections``,
+    how many other sections of the file matched, and
+    ``more_section_headings``, their headings in rank order. Both are absent
+    when nothing was folded, so a row without them reads as it always did.
+
+    Sections fold only into a row the same callers may see. Visibility is
+    decided per file, except in a daily note, where each entry belongs to the
+    projects it names (:func:`palinode.core.visibility.daily_entry_projects`);
+    so a daily note's entries fold by project, and one project's entry never
+    rides on, or is withheld with, another's.
+    """
+    from palinode.core.visibility import daily_entry_projects
+
+    if cap is None:
+        cap = config.search.max_chunks_per_file
+    best: dict[tuple[str, tuple[str | None, ...] | None], dict[str, Any]] = {}
+    kept_per_file: dict[tuple[str, tuple[str | None, ...] | None], int] = {}
+    folded: dict[int, list[str]] = {}
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        entries = daily_entry_projects(row)
+        group = (str(row.get("file_path") or ""), None if entries is None else tuple(entries))
+        first = best.get(group)
+        if first is not None and (
+            (cap > 0 and kept_per_file[group] >= cap)
+            or (gap is not None
+                and float(first.get("score", 0.0)) - float(row.get("score", 0.0)) > gap)
+        ):
+            folded.setdefault(id(first), []).append(_section_heading(row))
+            continue
+        if first is None:
+            best[group] = row
+        kept_per_file[group] = kept_per_file.get(group, 0) + 1
+        kept.append(row)
+    for row in kept:
+        headings = folded.get(id(row))
+        if headings:
+            row["more_sections"] = len(headings)
+            row["more_section_headings"] = headings
+        else:
+            row.pop("more_sections", None)
+            row.pop("more_section_headings", None)
+    return kept
+
+
 def rank_hybrid(
     vec_results: list[dict[str, Any]],
     fts_results: list[dict[str, Any]],
@@ -223,16 +317,17 @@ def rank_hybrid(
     relative cutoff) → Reciprocal Rank Fusion
     (RRF, k=60) → demand-decay re-rank (ADR-007, when
     ``config.decay.enabled``) → human-priority nudge → ambient context boost
-    (ADR-008) → daily-file penalty → per-file dedup and per-file cap
-    (``config.search.max_chunks_per_file``) → date window → top_k, with the
-    capped overflow backfilling a short slate.
+    (ADR-008) → daily-file penalty → date window → one hit per file
+    (:func:`fold_sections`, bounded by ``config.search.max_chunks_per_file``,
+    so ``top_k`` counts files) → top_k.
     Date window runs BEFORE top_k, not after: filtering the already-truncated
     top-k slice silently under-returns whenever the top-scoring candidates
     skew outside the window.  Returns the merged, ranked result dicts (each
     carrying ``score`` plus its two pre-fusion arm scores, ``raw_score``
     (cosine) and ``keyword_score`` (normalized BM25), either of which is
-    ``None`` when that arm never retrieved the row); recall + freshness are recorded by
-    the caller on this output.
+    ``None`` when that arm never retrieved the row, and ``more_sections`` /
+    ``more_section_headings`` when other sections of its file were folded
+    into it); recall + freshness are recorded by the caller on this output.
 
     ``threshold`` filters ``vec_results`` by their real cosine score, and
     ``vector_relative_floor`` (``config.search.vector_relative_floor`` when
@@ -338,7 +433,7 @@ def rank_hybrid(
     # Score vector results
     vec_weight = 1.0 - hybrid_weight
     for rank, r in enumerate(vec_results):
-        key = f"{r['file_path']}#{r.get('section_id', 'root')}"
+        key = _candidate_key(r)
         rrf_scores[key] = rrf_scores.get(key, 0) + vec_weight * (1.0 / (K + rank + 1))
         result_map[key] = r
         raw_cosine[key] = r.get("raw_score") or r.get("score", 0.0)
@@ -346,7 +441,7 @@ def rank_hybrid(
     # Score BM25 results
     bm25_weight = hybrid_weight
     for rank, r in enumerate(fts_results):
-        key = f"{r['file_path']}#{r.get('section_id', 'root')}"
+        key = _candidate_key(r)
         rrf_scores[key] = rrf_scores.get(key, 0) + bm25_weight * (1.0 / (K + rank + 1))
         raw_keyword[key] = r.get("score", 0.0)
         keyword_chance[key] = r.get("keyword_chance")
@@ -426,46 +521,11 @@ def rank_hybrid(
                 sorted_keys, key=lambda k: result_map[k].get("score", 0.0), reverse=True
             )
 
-    # Deduplicate by file: suppress additional chunks that score far below
-    # the file's best chunk. A second chunk from the same file is kept
-    # only if its score is within dedup_score_gap of the file's best.
-    #
-    # ``max_chunks_per_file`` is the second, harder bound on the same
-    # redundancy. The gap above compares POST-FUSION scores, which are
-    # rank-derived (see the docstring), so adjacent ranks differ by a fraction
-    # of the gap and one file's chunks are never far enough apart for it to
-    # fire — measured as one file taking 3 of 5 slots. Chunks past the cap are
-    # *deferred*, not dropped: they go to ``overflow_keys`` and still fill the
-    # slate when the competitive candidates run out, so the cap decides which
-    # results fill ``top_k`` and never how many. A backfilled chunk lands
-    # behind results it outscores; that is the point of having capped it.
-    file_best: dict[str, float] = {}
-    file_kept: dict[str, int] = {}
-    deduped_keys: list[str] = []
-    overflow_keys: list[str] = []
-    gap = config.search.dedup_score_gap
-    cap = config.search.max_chunks_per_file
-    for key in sorted_keys:
-        r = result_map[key]
-        fp = r["file_path"]
-        score = r.get("score", 0.0)
-        if fp in file_best and file_best[fp] - score > gap:
-            continue
-        file_best.setdefault(fp, score)
-        if cap > 0 and file_kept.get(fp, 0) >= cap:
-            overflow_keys.append(key)
-            continue
-        file_kept[fp] = file_kept.get(fp, 0) + 1
-        deduped_keys.append(key)
-
-    # Date window is applied to the FULL deduped candidate list, BEFORE the
-    # top_k slice below — not after. Applying it after (the old order)
-    # truncates to top_k first, so a date-windowed hybrid search silently
-    # under-returns whenever the top-k-by-score candidates are disproportionately
-    # outside the window: they consume the slice and are then discarded, even
-    # though later-ranked in-window candidates existed. Matches the vector-only
-    # path's semantics, which filters inside the row loop before its own top_k
-    # break.
+    # Date window first, over the full candidate list and BEFORE the top_k
+    # slice: filtering an already-truncated slice silently under-returns
+    # whenever the top-scoring candidates skew outside the window. It runs
+    # before the per-file stage too, so a section is only ever folded into a
+    # hit when it is itself in the window.
     if date_after or date_before:
         def _in_window(key: str) -> bool:
             # The candidate rows carry no ``created_at`` column, so the stamp
@@ -475,20 +535,29 @@ def rank_hybrid(
             updated = window_stamp(r.get("metadata"), r.get("created_at"))
             return in_date_window(updated, date_after, date_before)
 
-        deduped_keys = [key for key in deduped_keys if _in_window(key)]
-        overflow_keys = [key for key in overflow_keys if _in_window(key)]
+        sorted_keys = [key for key in sorted_keys if _in_window(key)]
+
+    # One hit per file. ``max_chunks_per_file`` (default 1) is how many
+    # sections of one file may be delivered; the file's other matching
+    # sections are *folded* into its best one (:func:`fold_sections`), which
+    # keeps its own score and says how many more matched. They used to be
+    # deferred and backfilled into a slate that would otherwise come back
+    # short, which put the same file in the result list several times — each
+    # copy costing the reader tokens and telling them nothing new — and
+    # counted it once per section against ``top_k``. Now ``top_k`` counts
+    # files. ``dedup_score_gap`` still bounds a raised cap: a section far below
+    # its file's best is folded rather than delivered even under the cap.
+    kept = fold_sections(
+        [result_map[key] for key in sorted_keys], gap=config.search.dedup_score_gap,
+    )
 
     # top_k is the sole cardinality control past this point — no post-fusion
     # score cutoff (see the ``threshold`` paragraph on the docstring above).
-    # The per-file overflow backfills only what the competitive candidates
-    # could not fill, so capping a file never shortens a slate.
-    selected = deduped_keys[:top_k]
-    if len(selected) < top_k:
-        selected += overflow_keys[: top_k - len(selected)]
+    selected = kept[:top_k]
 
     merged = []
-    for key in selected:
-        result = result_map[key]
+    for result in selected:
+        key = _candidate_key(result)
         # Attach each arm's own pre-fusion score. A result the other arm never
         # retrieved gets None there — no similarity to report, which is not the
         # same as a zero one (see ``scoring.describe_match``).

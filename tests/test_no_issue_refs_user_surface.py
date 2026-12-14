@@ -29,6 +29,8 @@ those rules is the hole it was meant to close.
 """
 from __future__ import annotations
 
+import ast
+import functools
 import io
 import re
 import tokenize
@@ -237,12 +239,10 @@ def test_no_issue_refs_in_root_config() -> None:
 
 def _docstring_refs_in(path: Path) -> list[tuple[int, str]]:
     """``(line, docstring)`` for every module/class/function docstring with a ref."""
-    import ast
+    return list(_parsed(path).docstring_refs)
 
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except SyntaxError:  # pragma: no cover — a broken file fails elsewhere
-        return []
+
+def _docstring_refs(tree: ast.Module) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if not isinstance(
@@ -311,8 +311,6 @@ def _folded_str(node: object) -> str | None:
     single ``Constant`` nodes. Folding is what keeps the allowlist below the
     only way through.
     """
-    import ast
-
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -325,12 +323,10 @@ def _folded_str(node: object) -> str | None:
 
 def _string_constant_refs_in(path: Path) -> list[tuple[int, str]]:
     """(line, ref_text) for every string literal in *path* carrying an issue ref."""
-    import ast
+    return list(_parsed(path).string_refs)
 
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except SyntaxError:  # pragma: no cover — a broken file fails elsewhere
-        return []
+
+def _string_constant_refs(tree: ast.Module) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
     seen: set[tuple[int, str]] = set()
     for node in ast.walk(tree):
@@ -411,13 +407,13 @@ def _declaration_in(path: Path) -> tuple[list[tuple[str, str]], tuple[int, int] 
     rather than skipped: a declaration the parser cannot read is one nobody
     can review either.
     """
-    import ast
+    entries, span, problems = _parsed(path).declaration
+    return list(entries), span, list(problems)
 
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except SyntaxError:  # pragma: no cover — a broken file fails elsewhere
-        return [], None, []
 
+def _declaration(
+    tree: ast.Module,
+) -> tuple[list[tuple[str, str]], tuple[int, int] | None, list[str]]:
     for node in tree.body:
         targets = (
             [node.target]
@@ -450,6 +446,36 @@ def _declaration_in(path: Path) -> tuple[list[tuple[str, str]], tuple[int, int] 
         return entries, span, problems
 
     return [], None, []
+
+
+class _Parsed(NamedTuple):
+    """What the scans read from one source file."""
+
+    docstring_refs: list[tuple[int, str]]
+    declaration: tuple[list[tuple[str, str]], tuple[int, int] | None, list[str]]
+    string_refs: list[tuple[int, str]]
+
+
+def _parsed(path: Path) -> _Parsed:
+    """Parse *path* once for every scan that reads it.
+
+    The docstring, literal and declaration checks each walk the whole source
+    tree, several of them more than once with different options; parsing
+    every file afresh each time was most of this module's run time. Keyed on
+    size and modification time as well as the path, so a file rewritten in
+    place is read again.
+    """
+    stat = path.stat()
+    return _parse(path, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.cache
+def _parse(path: Path, _mtime_ns: int, _size: int) -> _Parsed:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:  # pragma: no cover — a broken file fails elsewhere
+        return _Parsed([], ([], None, []), [])
+    return _Parsed(_docstring_refs(tree), _declaration(tree), _string_constant_refs(tree))
 
 
 class _ScanResult(NamedTuple):

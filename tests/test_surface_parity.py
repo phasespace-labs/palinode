@@ -6,11 +6,14 @@ non-exempt surface (CLI, MCP, REST API, plugin) exposes the canonical
 parameters with matching names.
 
 Known drift (per the audit on 2026-04-26) is recorded as ``known_drift`` on
-each Operation, with the GitHub issue tracking the fix.  Drift entries are
-reported as ``xfail`` with a ``reason="drift tracked in #N"`` — the test
-*passes* while the drift exists, but as soon as the surface is fixed the
-``known_drift`` entry must be removed (or the test will fail because the
-parameter now appears unexpectedly).
+each Operation, with the GitHub issue tracking the fix.  An ``(op, surface)``
+whose only gaps are known drift is reported as ``xfail`` naming each drifted
+param and its issue; as soon as the surface is fixed the ``known_drift`` entry
+must be removed (or the test will fail because the parameter now appears
+unexpectedly).
+
+There is one test per ``(op, surface)``, not per param: every param is checked
+and every failure is reported together, each naming op, surface and param.
 
 A param a surface realizes as its own capability is a different thing, and is
 declared in ``surface_realizations``.  Those cases *pass*, naming the realizing
@@ -29,6 +32,7 @@ Run: ``pytest tests/test_surface_parity.py -v``
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import os
 import re
@@ -64,6 +68,7 @@ from palinode.core.parity import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+@functools.cache
 def _resolve_cli_command(path: str) -> click.Command | None:
     """Walk dotted/space-separated CLI path to a Click command."""
     parts = path.replace(".", " ").split()
@@ -77,7 +82,8 @@ def _resolve_cli_command(path: str) -> click.Command | None:
     return node  # type: ignore[return-value]
 
 
-def _cli_param_names(cmd: click.Command) -> set[str]:
+@functools.cache
+def _cli_param_names(cmd: click.Command) -> frozenset[str]:
     """Return the set of canonical param names a Click command exposes.
 
     Click stores params as ``--foo-bar`` on the CLI but ``foo_bar`` in
@@ -103,7 +109,7 @@ def _cli_param_names(cmd: click.Command) -> set[str]:
         for canonical, dest in op.cli_dests.items():
             if dest in names:
                 names.add(canonical)
-    return names
+    return frozenset(names)
 
 
 def _cli_param_enum(cmd: click.Command, param_name: str) -> tuple[str, ...] | None:
@@ -189,12 +195,14 @@ def _mcp_param_enum(tool_name: str, param_name: str) -> tuple[str, ...] | None:
 
 # Map ``(method, path)`` → request-body model (or ``None`` for GET-style).
 # We import lazily inside the helper to keep test collection cheap.
-def _api_param_names(method: str, path: str) -> set[str]:
+@functools.cache
+def _api_param_names(method: str, path: str) -> frozenset[str]:
     """Extract API parameter names from the FastAPI app.
 
     For POST endpoints with a pydantic body, returns the model's field
     names.  For GET endpoints, returns the function's keyword arguments
-    (excluding ``request``-shaped helpers).
+    (excluding ``request``-shaped helpers).  Cached: routes are fixed at
+    import, and the scan is over every route.
     """
     from palinode.api.server import app  # lazy
 
@@ -206,7 +214,7 @@ def _api_param_names(method: str, path: str) -> set[str]:
 
         endpoint = getattr(route, "endpoint", None)
         if endpoint is None:
-            return set()
+            return frozenset()
 
         # ``server.py`` uses ``from __future__ import annotations`` so the
         # raw ``param.annotation`` is a string.  Resolve via ``get_type_hints``
@@ -229,9 +237,9 @@ def _api_param_names(method: str, path: str) -> set[str]:
                 names.update(ann.model_fields.keys())
             else:
                 names.add(param_name)
-        return names
+        return frozenset(names)
 
-    return set()
+    return frozenset()
 
 
 def _resolve_openapi_schema(
@@ -330,74 +338,91 @@ def _surface_param_enum(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Parametrized test
+# Parametrized test, one case per (op, surface)
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _flatten_cases() -> list[tuple[Operation, Surface, CanonicalParam]]:
-    cases: list[tuple[Operation, Surface, CanonicalParam]] = []
+def _owed_params(op: Operation, surface: Surface) -> list[CanonicalParam]:
+    """The canonical params *surface* owes for *op*, in registry order."""
+    # A param the spec limits to some surfaces is not owed by the others.
+    return [
+        cp for cp in op.canonical_params
+        if cp.surfaces is None or surface in cp.surfaces
+    ]
+
+
+def _op_surface_cases(
+    *, enums_only: bool = False,
+) -> list[tuple[Operation, Surface]]:
+    cases: list[tuple[Operation, Surface]] = []
     for op in REGISTRY:
         # Python covers its introspectable surfaces; the TypeScript suite builds
         # the corresponding plugin cases from the same registry dump.
         for surface in sorted(required_surfaces(op) - {"plugin"}):
-            for cp in op.canonical_params:
-                # A param the spec limits to some surfaces is not owed by the others.
-                if cp.surfaces is not None and surface not in cp.surfaces:
-                    continue
-                cases.append((op, surface, cp))  # type: ignore[arg-type]
+            owed = _owed_params(op, surface)  # type: ignore[arg-type]
+            if enums_only:
+                owed = [cp for cp in owed if cp.enum]
+            if owed:
+                cases.append((op, surface))  # type: ignore[arg-type]
     return cases
 
 
-def _case_id(case: tuple[Operation, Surface, CanonicalParam]) -> str:
-    op, surface, cp = case
-    return f"{op.name}/{surface}/{cp.name}"
+def _case_id(case: tuple[Operation, Surface]) -> str:
+    op, surface = case
+    return f"{op.name}/{surface}"
 
 
-@pytest.mark.parametrize("case", _flatten_cases(), ids=_case_id)
-def test_canonical_param_present(case: tuple[Operation, Surface, CanonicalParam]) -> None:
-    """Every canonical param appears on every required surface (or is known drift)."""
-    op, surface, cp = case
+@pytest.mark.parametrize("case", _op_surface_cases(), ids=_case_id)
+def test_canonical_params_present(case: tuple[Operation, Surface]) -> None:
+    """Every canonical param appears on every required surface (or is known drift).
+
+    Every owed param is checked; failures are collected and reported together,
+    each line naming op, surface and param.
+    """
+    op, surface = case
     surface_params = _surface_param_names(op, surface)
-    drift_key = (surface, cp.name)
-    if drift_key in op.known_drift:
-        issue = op.known_drift[drift_key]
-        if cp.name in surface_params:
-            # Drift was tracked but the surface now exposes the param — the
-            # known_drift entry should be removed.  Failing here is the point.
-            pytest.fail(
-                f"{op.name}/{surface}: param {cp.name!r} is now present; "
-                f"remove `known_drift[(\"{surface}\", \"{cp.name}\")]` "
-                f"and close issue #{issue}."
+    failures: list[str] = []
+    drifted: list[str] = []
+    for cp in _owed_params(op, surface):
+        drift_key = (surface, cp.name)
+        if drift_key in op.known_drift:
+            issue = op.known_drift[drift_key]
+            if cp.name in surface_params:
+                # Drift was tracked but the surface now exposes the param — the
+                # known_drift entry should be removed.  Failing here is the point.
+                failures.append(
+                    f"{op.name}/{surface}/{cp.name}: param {cp.name!r} is now present; "
+                    f"remove `known_drift[(\"{surface}\", \"{cp.name}\")]` "
+                    f"and close issue #{issue}."
+                )
+            else:
+                drifted.append(f"{op.name}/{surface}/{cp.name}: drift tracked in #{issue}")
+            continue
+
+        realization = op.surface_realizations.get(drift_key)
+        if realization is not None:
+            # Not drift: the surface exposes this param as its own capability.
+            # The declaration is checked for truth by
+            # test_surface_realizations_name_a_real_param_and_capability, so there
+            # is nothing left to assert here beyond recording what realizes it.
+            print(f"{op.name}/{surface}: {cp.name!r} realized as {realization}")
+            continue
+
+        if cp.name not in surface_params:
+            failures.append(
+                f"{op.name}/{surface}/{cp.name}: canonical param {cp.name!r} not exposed "
+                f"(found: {sorted(surface_params)}). "
+                f"If this is intentional drift, add `known_drift[(\"{surface}\", "
+                f"\"{cp.name}\")] = <issue>` on the Operation."
             )
-        pytest.xfail(f"drift tracked in #{issue}")
 
-    realization = op.surface_realizations.get(drift_key)
-    if realization is not None:
-        # Not drift: the surface exposes this param as its own capability.
-        # The declaration is checked for truth by
-        # test_surface_realizations_name_a_real_param_and_capability, so there
-        # is nothing left to assert here beyond recording what realizes it.
-        print(f"{op.name}/{surface}: {cp.name!r} realized as {realization}")
-        return
-
-    assert cp.name in surface_params, (
-        f"{op.name}/{surface}: canonical param {cp.name!r} not exposed "
-        f"(found: {sorted(surface_params)}). "
-        f"If this is intentional drift, add `known_drift[(\"{surface}\", "
-        f"\"{cp.name}\")] = <issue>` on the Operation."
-    )
+    assert not failures, "\n".join(failures)
+    if drifted:
+        pytest.xfail("; ".join(drifted))
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        case
-        for case in _flatten_cases()
-        if case[2].enum
-    ],
-    ids=_case_id,
-)
-def test_canonical_enum_matches(case: tuple[Operation, Surface, CanonicalParam]) -> None:
+@pytest.mark.parametrize("case", _op_surface_cases(enums_only=True), ids=_case_id)
+def test_canonical_enums_match(case: tuple[Operation, Surface]) -> None:
     """Every registered enum exposes the exact canonical values.
 
     This used to be filtered to ``enum in (CATEGORIES, MEMORY_TYPES)``, which
@@ -406,13 +431,19 @@ def test_canonical_enum_matches(case: tuple[Operation, Surface, CanonicalParam])
     survived as five hand-copies across the surfaces as a result. The filter
     was the bug; any registered enum is now asserted on every surface.
     """
-    op, surface, cp = case
-    expected = tuple(cp.enum or ())
-    actual = _surface_param_enum(op, surface, cp.name)
-    assert actual == expected, (
-        f"{op.name}/{surface}/{cp.name}: enum drift; "
-        f"expected {expected}, found {actual}"
-    )
+    op, surface = case
+    failures: list[str] = []
+    for cp in _owed_params(op, surface):
+        if not cp.enum:
+            continue
+        expected = tuple(cp.enum)
+        actual = _surface_param_enum(op, surface, cp.name)
+        if actual != expected:
+            failures.append(
+                f"{op.name}/{surface}/{cp.name}: enum drift; "
+                f"expected {expected}, found {actual}"
+            )
+    assert not failures, "\n".join(failures)
 
 
 @pytest.mark.parametrize("surface", ["cli", "mcp", "api"])

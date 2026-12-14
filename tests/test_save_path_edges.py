@@ -26,7 +26,6 @@ from fastapi.testclient import TestClient
 
 import palinode.mcp as mcp
 from palinode.api.server import app
-from palinode.core.parity import REGISTRY
 from palinode.core.save import SaveValidationError, save_memory
 from palinode.core.typed_links import TypedLinkError, normalize_link_refs
 from test_save_path import (  # noqa: F401  (fixtures are used by name)
@@ -57,18 +56,11 @@ PLUGIN = Path(__file__).resolve().parent.parent / "plugin" / "index.ts"
 
 # ── A11 · parity ────────────────────────────────────────────────────────────
 
-def _save_operation():
-    return next(op for op in REGISTRY if op.name == "save")
-
-
+#: The registry, CLI, MCP and REST sides of this are the parity contract's own
+#: checks (``test_surface_parity.py`` and ``test_operation_spec.py`` cover
+#: ``save``'s ``path`` on each surface, with its type and optionality). Python
+#: cannot introspect the plugin, so its declaration is read from source here.
 class TestParity:
-
-    def test_the_registry_lists_path_as_an_optional_string_of_save(self):
-        params = {p.name: p for p in _save_operation().canonical_params}
-
-        assert "path" in params
-        assert params["path"].type == "string"
-        assert not params["path"].required
 
     def test_the_plugin_declares_path_on_its_save_tool(self):
         source = PLUGIN.read_text(encoding="utf-8")
@@ -76,22 +68,6 @@ class TestParity:
         block = source[start : source.index('{ name: "palinode_save" }', start)]
 
         assert re.search(r"\bpath:\s*Type\.Optional\(\s*Type\.String\(", block)
-
-    def test_the_cli_exposes_path_under_its_canonical_name(self):
-        from test_surface_parity import _cli_param_names, _resolve_cli_command
-
-        names = _cli_param_names(_resolve_cli_command(_save_operation().cli_command))
-
-        assert "path" in names
-
-    @pytest.mark.asyncio
-    async def test_the_mcp_tool_exposes_path_under_its_canonical_name(self):
-        tools = {t.name: t for t in await mcp.list_tools()}
-
-        assert "path" in tools["palinode_save"].input_schema["properties"]
-
-    def test_the_api_request_exposes_path_under_its_canonical_name(self):
-        assert "path" in app.openapi()["components"]["schemas"]["SaveRequest"]["properties"]
 
 
 # ── A12 · citable names ─────────────────────────────────────────────────────
@@ -133,55 +109,72 @@ _CITABLE = [
 ]
 
 
+def _citable(written: str) -> bool:
+    """The typed-link ref check on the path without ``.md``: the rule save applies."""
+    ref = written.removesuffix(".md")
+    try:
+        return normalize_link_refs([ref], "path") == [ref]
+    except TypedLinkError:
+        return False
+
+
 class TestCitableNames:
 
     @pytest.mark.parametrize("written", _UNCITABLE)
-    def test_api_refuses_a_path_no_link_could_cite(self, client, memory_dir, written):
+    def test_api_and_core_refuse_a_path_no_link_could_cite_and_write_nothing(
+        self, client, memory_dir, written
+    ):
+        assert not _citable(written), written
+
         res = _api_save(client, path=written)
 
         assert 400 <= res.status_code < 500, (written, res.status_code, res.text)
         assert "path" in res.text.lower()
         assert "link" in res.text.lower(), res.text
-
-    @pytest.mark.parametrize("written", _UNCITABLE)
-    def test_a_refused_save_writes_nothing_and_makes_no_folder(self, client, memory_dir, written):
-        _api_save(client, path=written)
-
         assert _files(memory_dir) == []
         assert _directories(memory_dir) == []
 
-    @pytest.mark.parametrize("written", _UNCITABLE)
-    def test_core_raises_a_save_validation_error(self, memory_dir, written):
         with pytest.raises(SaveValidationError) as raised:
             save_memory(content=_BODY, type="Insight", path=written)
 
         assert "link" in str(raised.value).lower()
+        assert _directories(memory_dir) == []
 
-    @pytest.mark.parametrize("written", _UNCITABLE[:6])
-    def test_mcp_returns_an_error_naming_the_link(self, mcp_via_api, memory_dir, written):
-        text = _mcp_save(path=written)
+    def test_mcp_returns_an_error_naming_the_link(self, mcp_via_api, memory_dir):
+        for written in _UNCITABLE[:6]:
+            text = _mcp_save(path=written)
 
-        assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), text
-        assert "link" in text.lower()
+            assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), (written, text)
+            assert "link" in text.lower(), (written, text)
+        for written in _UNCITABLE_DOT_FOLDERS:
+            text = _mcp_save(path=written)
+
+            assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), (written, text)
         assert _files(memory_dir) == []
 
-    @pytest.mark.parametrize("written", _UNCITABLE[:6])
-    def test_cli_exits_non_zero_and_writes_nothing(self, cli_via_api, memory_dir, written):
-        result = _cli_save("--path", written)
+    def test_cli_exits_non_zero_and_writes_nothing(self, cli_via_api, memory_dir):
+        for written in _UNCITABLE[:6]:
+            result = _cli_save("--path", written)
 
-        assert result.exit_code != 0, (written, result.output)
-        assert "API returned 400" in result.output
+            assert result.exit_code != 0, (written, result.output)
+            assert "API returned 400" in result.output, (written, result.output)
         assert _files(memory_dir) == []
 
     @pytest.mark.parametrize("written", _CITABLE)
     def test_a_path_a_link_can_cite_is_still_written(self, client, memory_dir, written):
+        assert _citable(written), written
+
         res = _api_save(client, path=written)
 
         assert res.status_code == 200, (written, res.text)
         assert _files(memory_dir) == [written]
 
     @pytest.mark.parametrize("written", _UNCITABLE_DOT_FOLDERS)
-    def test_api_refuses_a_dot_folder_path_and_writes_nothing(self, client, memory_dir, written):
+    def test_api_and_core_refuse_a_dot_folder_path_and_write_nothing(
+        self, client, memory_dir, written
+    ):
+        assert not _citable(written), written
+
         res = _api_save(client, path=written)
 
         assert 400 <= res.status_code < 500, (written, res.status_code, res.text)
@@ -189,33 +182,10 @@ class TestCitableNames:
         assert _files(memory_dir) == []
         assert _directories(memory_dir) == []
 
-    @pytest.mark.parametrize("written", _UNCITABLE_DOT_FOLDERS)
-    def test_core_raises_a_save_validation_error_for_a_dot_folder_path(self, memory_dir, written):
         with pytest.raises(SaveValidationError):
             save_memory(content=_BODY, type="Insight", path=written)
 
         assert _directories(memory_dir) == []
-
-    @pytest.mark.parametrize("written", _UNCITABLE_DOT_FOLDERS)
-    def test_mcp_returns_an_error_for_a_dot_folder_path(self, mcp_via_api, memory_dir, written):
-        text = _mcp_save(path=written)
-
-        assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), text
-        assert _files(memory_dir) == []
-
-    @pytest.mark.parametrize("written", _UNCITABLE + _UNCITABLE_DOT_FOLDERS + _CITABLE)
-    def test_the_rule_is_the_typed_link_ref_check_on_the_path_without_md(
-        self, client, memory_dir, written
-    ):
-        ref = written.removesuffix(".md")
-        try:
-            citable = normalize_link_refs([ref], "path") == [ref]
-        except TypedLinkError:
-            citable = False
-
-        res = _api_save(client, path=written)
-
-        assert (res.status_code == 200) is citable, (written, res.status_code, res.text)
 
     def test_the_message_differs_from_every_other_path_condition(self, client, memory_dir):
         messages = {
@@ -282,50 +252,32 @@ def _built(memory_dir, condition) -> tuple[str, list[str]]:
 class TestErrorsTheCallerCaused:
 
     @pytest.mark.parametrize("condition", _OS_IDS)
-    def test_api_answers_a_4xx_that_names_the_condition(self, client, memory_dir, condition):
+    def test_every_surface_refuses_naming_the_condition_and_leaves_the_store_as_it_was(
+        self, client, mcp_via_api, cli_via_api, memory_dir, condition
+    ):
         written, words = _built(memory_dir, condition)
+        before = (_files(memory_dir), _directories(memory_dir))
 
         res = _api_save(client, path=written)
 
         assert 400 <= res.status_code < 500, (condition, res.status_code, res.text)
         assert _says_one_of(res.text, words), (condition, res.text)
-
-    @pytest.mark.parametrize("condition", _OS_IDS)
-    def test_core_raises_a_save_validation_error(self, memory_dir, condition):
-        written, words = _built(memory_dir, condition)
+        assert (_files(memory_dir), _directories(memory_dir)) == before
 
         with pytest.raises(SaveValidationError) as raised:
             save_memory(content=_BODY, type="Insight", path=written)
 
         assert _says_one_of(str(raised.value), words), (condition, str(raised.value))
 
-    @pytest.mark.parametrize("condition", _OS_IDS)
-    def test_mcp_returns_an_error_that_names_the_condition(
-        self, mcp_via_api, memory_dir, condition
-    ):
-        written, words = _built(memory_dir, condition)
-
         text = _mcp_save(path=written)
 
         assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), (condition, text)
         assert _says_one_of(text, words), (condition, text)
 
-    @pytest.mark.parametrize("condition", _OS_IDS)
-    def test_cli_exits_non_zero_on_the_4xx(self, cli_via_api, memory_dir, condition):
-        written, _words = _built(memory_dir, condition)
-
         result = _cli_save("--path", written)
 
         assert result.exit_code != 0, (condition, result.output)
         assert "API returned 400" in result.output
-
-    @pytest.mark.parametrize("condition", _OS_IDS)
-    def test_a_refused_save_leaves_the_store_as_it_was(self, client, memory_dir, condition):
-        written, _words = _built(memory_dir, condition)
-        before = (_files(memory_dir), _directories(memory_dir))
-
-        _api_save(client, path=written)
-
         assert (_files(memory_dir), _directories(memory_dir)) == before
 
     def test_the_file_used_as_a_folder_keeps_its_content(self, client, memory_dir):

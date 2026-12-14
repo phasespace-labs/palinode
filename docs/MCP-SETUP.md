@@ -166,7 +166,9 @@ The three `ServerAlive*` / `TCPKeepAlive` options keep the SSH session alive acr
 | `PALINODE_API_PORT` | `6340` | API server port |
 | `PALINODE_MCP_HTTP_HOST` | `127.0.0.1` | Bind address for HTTP MCP server (`palinode-mcp-http --host …` overrides it). Non-loopback requires `PALINODE_API_TOKEN` or `PALINODE_API_ALLOW_UNAUTH=1` — the transport refuses to start otherwise. |
 | `PALINODE_MCP_HTTP_PORT` | `6341` | Port for HTTP MCP server (`palinode-mcp-http --port …` overrides it) |
-| `PALINODE_MCP_SURFACE` | `full` | MCP tool advertisement surface: `full` advertises every tool; `core` advertises the hot-path subset while keeping dispatch capability unchanged |
+| `PALINODE_MCP_SURFACE` | `core` | MCP tool surface: `core` (the default) serves the 12 hot-path tools and refuses any other tool, even one a client calls by name; `full` serves every tool. Same as `tool_surface` in the config. An HTTP client can narrow a `full` server to `core` for itself with the `X-Palinode-Surface: core` header, for example in one repo's MCP config; it can never widen a `core` server |
+| `PALINODE_MCP_READ_ONLY` | _(unset)_ | `1` runs this MCP server read-only: it lists only the tools annotated read-only and refuses every other tool, even by name. Same as `mcp_read_only: true` in the config. A malformed value turns read-only mode on. See [AGENTS-AND-BOTS.md](AGENTS-AND-BOTS.md#a-read-only-bot-a-read-only-instance) |
+| `PALINODE_MCP_CLIENT_TOKEN` / `_FILE` | _(unset)_ | A token for this HTTP MCP instance only: it gates `/mcp/` in place of `PALINODE_API_TOKEN`, which the process keeps for its own API calls. Give it to a bot with a read-only instance. An unreadable `_FILE` stops the server from starting |
 | `PALINODE_PROJECT` | _(auto-detect from CWD)_ | Pins the project for this process: every recall call resolves it — session init, context prime and ambient search alike — ahead of repository/CWD detection. A per-call `project` argument still wins. Must be a slug or a `project/<slug>` ref; anything else is refused, not ignored. |
 | `PALINODE_API_TOKEN` | _(unset)_ | Bearer token for the API **and** the HTTP MCP server (which has no token of its own — it gates `/mcp/` with this and sends the same token on its own calls to the API). **Required** when `PALINODE_API_HOST` or `PALINODE_MCP_HTTP_HOST` is non-loopback — the server refuses to start otherwise (see [SECURITY.md](../SECURITY.md#api-authentication)). |
 | `PALINODE_API_ALLOW_UNAUTH` | _(unset)_ | Set to `1` to let the API and the HTTP MCP server start token-less on a non-loopback bind (network-isolated hosts only). One knob for both; each warns on every start. |
@@ -178,6 +180,14 @@ The three `ServerAlive*` / `TCPKeepAlive` options keep the SSH session alive acr
 
 ## Available tools
 
+A default install serves the 12 `core` tools: `palinode_session_init`,
+`palinode_search`, `palinode_save`, `palinode_read`, `palinode_list`,
+`palinode_session_end`, `palinode_status`, `palinode_push`,
+`palinode_entities`, `palinode_trigger`, `palinode_ingest` and
+`palinode_doctor`. Set `PALINODE_MCP_SURFACE=full` (or `tool_surface: full`)
+for every tool below. `palinode doctor` reports what each surface costs in
+schema tokens.
+
 | Tool | What it does |
 |------|-------------|
 | `palinode_session_init` | Session-start context digest: resolved project scope, core memories, recent decisions, open action items |
@@ -186,7 +196,7 @@ The three `ServerAlive*` / `TCPKeepAlive` options keep the SSH session alive acr
 | `palinode_save` | Write a new memory item (persists to git); `path` names the file to write in place of `<category>/<slug>.md` |
 | `palinode_ingest` | Fetch a URL and save as research reference |
 | `palinode_status` | Health check + index stats |
-| `palinode_list` | List memory files by category |
+| `palinode_list` | List memory files by category, frontmatter (`where`) or file-name glob (`name`); `sort: recent` is newest first by `last_updated`, else `created_at`, and `since_days` keeps the last N days. Each row shows its `last_updated` date. Recall's newest snapshot and session-end note: `name: "*-snapshot-*"` and `name: "session-end-*"`, each with `sort: recent`; neither matches a `compaction-checkpoint-*` |
 | `palinode_read` | Read a specific memory file |
 | `palinode_entities` | Entity graph traversal |
 | `palinode_history` | Git history of a memory file; `detail="full"` adds per-commit diffs |

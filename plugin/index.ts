@@ -304,6 +304,12 @@ export function resolveProfile(cfg: Pick<PalinodeConfig, "autoRecall" | "recallP
 }
 
 export type InjectionParts = {
+  /**
+   * The server-rendered session-start text (`POST /context/prime` → `text`).
+   * Injected as it is, with its own heading and memory-is-data frame;
+   * it takes the place of `coreContent` on the turns that prime.
+   */
+  sessionStartText?: string;
   coreContent?: string;
   topicContent?: string;
   assocContent?: string;
@@ -317,6 +323,9 @@ export type InjectionFrame =
 
 export function composeInjection(parts: InjectionParts, profileName: RecallProfileName): string {
   let injection = `<palinode-memory profile="${profileName}">\n`;
+  if (parts.sessionStartText) {
+    injection += `${parts.sessionStartText}\n`;
+  }
   if (parts.coreContent) {
     // Capacity display line — inspired by NousResearch/hermes-agent prompt_builder.py
     // Lets the agent see how full core memory is and consolidate proactively
@@ -473,6 +482,45 @@ async function resolveClientProject(baseUrl: string, scope: AutomaticScope): Pro
     body: JSON.stringify({ action: "recall", automatic: true, ...scope }),
   });
   return resolvedProject(result);
+}
+
+/** The client slug this plugin renders for: its `context.injection_by_client` entry. */
+const PRIME_CLIENT = "openclaw";
+
+type PrimeOutcome =
+  | { kind: "text"; text: string }  // the server rendered it; "" = nothing to inject
+  | { kind: "legacy" }              // an older server: no `text`, or no /context/prime
+  | { kind: "unavailable" };        // API down, recall refused, malformed: inject nothing
+
+/**
+ * The session-start text the server renders for this session.
+ *
+ * `POST /context/prime` selects every row at the server's visibility choke
+ * point for the scope it resolves from `cwd` (or an explicit `project`), and
+ * packs `text` to this client's budget, lowered to `maxChars`. Only an older
+ * server, one that answers without `text` or has no prime endpoint at all,
+ * sends the caller to its own legacy rendering.
+ */
+async function primeSessionText(
+  baseUrl: string, scope: AutomaticScope, sessionId: string, maxChars: number, signal: AbortSignal,
+): Promise<PrimeOutcome> {
+  const body: Record<string, unknown> = {
+    ...scope, session_id: sessionId, automatic: true, client: PRIME_CLIENT,
+  };
+  if (maxChars > 0) body.max_chars = maxChars;
+  let res: Awaited<ReturnType<typeof palinodeFetchWithStatus>>;
+  try {
+    res = await palinodeFetchWithStatus(baseUrl, "/context/prime", {
+      method: "POST", signal, body: JSON.stringify(body),
+    });
+  } catch {
+    return { kind: "unavailable" };
+  }
+  if (res.status === 404) return { kind: "legacy" };
+  if (!res.ok || !res.body || typeof res.body !== "object" || Array.isArray(res.body)) {
+    return { kind: "unavailable" };
+  }
+  return typeof res.body.text === "string" ? { kind: "text", text: res.body.text } : { kind: "legacy" };
 }
 
 // These endpoints have no context field. Apply project isolation using the
@@ -1479,23 +1527,49 @@ const palinodePlugin = {
 
         try {
           let coreContent = "";
+          let sessionStartText = "";
 
-          // Phase 1: Discover core files through the server visibility policy.
+          // Phase 1: session-start memory.
           // Gated by `profile.sources.includes("core")` (#391/#394) — profiles
           // like "monitoring" and "investigation" skip core entirely.
-          // Within core-enabled profiles, midTurnMode still controls full vs
-          // summary vs none for mid-turns.
+          // Full-core turns (turn 1, after compaction, the periodic fallback)
+          // inject the server-rendered `/context/prime` text. Within
+          // core-enabled profiles, midTurnMode still controls summary vs full
+          // vs none for mid-turns, which read core files through `/list`.
           const CORE_FILE_MAX = profile.coreMaxCharsPerFile ?? 3000;
           const CORE_TOTAL_MAX = profile.coreBudget ?? 8000;
           const midTurnMode = cfg.midTurnMode || "none";
           let coreBudgetRemaining = CORE_TOTAL_MAX;
 
           const coreEnabled = profile.sources.includes("core");
+          // The ceiling prime packs to: the core budget, kept inside the
+          // profile's total budget net of the <palinode-memory> wrapper, so
+          // the total-budget clip below never cuts a server-rendered row.
+          const wrapperChars = composeInjection({}, cfg.recallProfile).length + 1;
+          const primeMaxChars = Math.floor(Math.min(
+            CORE_TOTAL_MAX,
+            profile.totalBudget ? profile.totalBudget - wrapperChars : CORE_TOTAL_MAX,
+          ));
+          const prime: PrimeOutcome =
+            !coreEnabled || !fullCoreThisTurn || primeMaxChars <= 0 ? { kind: "legacy" }
+              : await primeSessionText(
+                cfg.palinodeApiUrl, scope,
+                typeof context?.sessionId === "string" ? context.sessionId : "",
+                primeMaxChars, AbortSignal.timeout(5000),
+              );
           // On non-full turns with mode "none", skip core entirely.
           // Profile-disabled core also skips entirely.
-          if (!coreEnabled || (!fullCoreThisTurn && midTurnMode === "none")) {
+          if (!coreEnabled || CORE_TOTAL_MAX <= 0 || (!fullCoreThisTurn && midTurnMode === "none")) {
             // No core injection — the model still has turn 1's context (or core is profile-disabled)
+          } else if (prime.kind === "text") {
+            // The server's own rendering, injected unchanged; "" injects nothing.
+            sessionStartText = prime.text;
+          } else if (prime.kind === "unavailable") {
+            api.logger.warn("openclaw-palinode: core recall unavailable (session-start prime failed); continuing with available recall");
           } else {
+            // An older server sent no `text`, or this is a mid-turn summary or
+            // full turn: the plugin's own core rendering from `/list`. Drop the
+            // full-turn use once the oldest supported server sends `text`.
             try {
               // /list has no caller scope; it withholds private/restricted and
               // expired cores. Only paths selected there become automatic reads.
@@ -1664,12 +1738,13 @@ const palinodePlugin = {
           }
 
           // Nothing to inject — bail before scrubbing/logging.
-          if (!coreContent && !topicContent && !assocContent && !triggerContent) {
+          if (!sessionStartText && !coreContent && !topicContent && !assocContent && !triggerContent) {
             return;
           }
 
           let injection = composeInjection(
             {
+              sessionStartText,
               coreContent,
               topicContent,
               assocContent,
@@ -1691,7 +1766,7 @@ const palinodePlugin = {
           api.logger.info(
             `openclaw-palinode: turn ${sessionTurnCount} — profile="${cfg.recallProfile}" ` +
             `sources=[${profile.sources.join(",")}] ` +
-            `${fullCoreThisTurn ? "FULL core" : "summary-only"} + ${topicContent ? "topic search" : "no search"} ` +
+            `${prime.kind === "text" ? "prime text" : fullCoreThisTurn ? "FULL core" : "summary-only"} +${topicContent ? "topic search" : "no search"} ` +
             `(${injection.length} chars)`,
           );
 

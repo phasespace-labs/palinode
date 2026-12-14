@@ -82,11 +82,6 @@ _ISSUE_REF_FIXTURES: tuple[tuple[str, str], ...] = (
         "Pinned fixture: the bare-tag case the examples guard rejects, built "
         "into sample comment lines. Used as a number, not as a tracker link.",
     ),
-    (
-        "https://github.com/some-owner/some-private-repo/issues/224",
-        "Pinned fixture: the foreign-tracker URL form the examples guard "
-        "rejects. Owner and repo are placeholders, not a real tracker.",
-    ),
 )
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -168,47 +163,10 @@ def test_examples_dir_is_scanned() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Negative-control (unit) tests — same taxonomy as the sibling module
+# Negative-control (unit) tests. The bare-tag, public-URL and foreign-URL
+# cases of _issue_refs are pinned in the sibling module; these are the cases
+# particular to example files.
 # ---------------------------------------------------------------------------
-
-
-def test_bare_number_rejected_in_examples_context() -> None:
-    """A bare ``#NNN`` tag is unfollowable and must fail the guard."""
-    ref = "#" + "224"
-    line = f"# workaround for {ref}"
-    assert _issue_refs(line) == [ref]
-
-
-def test_public_url_allowed_in_examples_context() -> None:
-    """The full public-repo URL is the correct escape hatch and must pass.
-
-    Contributors documenting a workaround in an example script should cite the
-    full URL so a public reader can follow it directly.
-    """
-    url = "https://github.com/phasespace-labs/palinode/issues/224"
-    line = f"# workaround for {url}"
-    assert _issue_refs(line) == [], (
-        f"Expected full public URL to pass the guard, but got: {_issue_refs(line)}"
-    )
-
-
-def test_foreign_url_rejected_in_examples_context() -> None:
-    """A full URL pointing at a *different* repo is also rejected.
-
-    This mirrors the semantics of the sibling guard: a foreign URL is
-    worse than a bare tag because it contains no ``#``, bypassing the
-    bare-tag pattern while still being unfollowable in the public mirror.
-    """
-    url = "https://github.com/some-owner/some-private-repo/issues/" + "224"
-    line = f"# context: {url}"
-    assert _issue_refs(line) == [url]
-
-
-def test_public_url_does_not_mask_bare_ref_beside_it_in_examples() -> None:
-    """Stripping the permitted URL must not swallow an offender next to it."""
-    ref = "#" + "224"
-    line = f"# https://github.com/phasespace-labs/palinode/issues/100 and also {ref}"
-    assert _issue_refs(line) == [ref]
 
 
 def test_adr_refs_are_not_flagged() -> None:

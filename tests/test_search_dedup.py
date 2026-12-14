@@ -75,8 +75,13 @@ def test_dedup_suppresses_low_scoring_chunks(monkeypatch):
     assert any(r["file_path"] == "guide.md" for r in results)
 
 
-def test_dedup_keeps_close_scoring_chunks():
-    """Chunks within the score gap of the file's best should be kept."""
+def test_dedup_keeps_close_scoring_chunks(monkeypatch):
+    """Chunks within the score gap of the file's best should be kept.
+
+    The gap only decides anything under a cap that admits several sections of
+    one file; at the default of one, the second section is folded.
+    """
+    monkeypatch.setattr(config.search, "max_chunks_per_file", 0)
     # Two chunks from same file, both ranked high in vector results — after
     # RRF normalization they land close in score, well within the default gap.
     vec = [_res("notes.md", section="s1"), _res("notes.md", section="s2")]
@@ -86,6 +91,17 @@ def test_dedup_keeps_close_scoring_chunks():
 
     # Both chunks should survive — their scores are very close.
     assert len(results) == 2
+
+
+def test_the_default_cap_folds_the_second_chunk():
+    vec = [_res("notes.md", section="s1"), _res("notes.md", section="s2")]
+    fts = [_res("notes.md", section="s1"), _res("notes.md", section="s2")]
+
+    [hit] = _run(vec, fts)
+
+    assert hit["section_id"] == "s1"
+    assert hit["more_sections"] == 1
+    assert hit["more_section_headings"] == ["s2"]
 
 
 def test_dedup_respects_top_k_after_filtering():
@@ -113,6 +129,7 @@ def test_dedup_single_chunk_files_unchanged():
 
 def test_dedup_configurable_gap(monkeypatch):
     """The score gap threshold should be configurable."""
+    monkeypatch.setattr(config.search, "max_chunks_per_file", 0)
     # Two chunks: rank 0 and rank 1 in vector results only.
     # RRF scores: rank0 = 1/61, rank1 = 1/62.
     # Normalized: rank0 = 1.0, rank1 = 61/62 ~= 0.984. Gap ~= 0.016.

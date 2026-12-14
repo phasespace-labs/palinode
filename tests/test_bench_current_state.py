@@ -38,9 +38,10 @@ from bench.current_state.corpus import (
     load_corpus,
 )
 
-#: Small enough for CI, wide enough that the mechanical assertion has both a
-#: positive and a negative control of more than one family in it.
-SLICE = 10
+#: Small enough for CI, wide enough that the slice spans more than one family
+#: and the mechanical assertion has both a positive and a negative control of
+#: a mechanical family in it (``test_slice_keeps_a_mechanical_pair``).
+SLICE = 6
 
 
 def _config_snapshot():
@@ -250,6 +251,25 @@ def test_disposable_world_disables_git_maintenance_before_replay_copy(tmp_path, 
 
 
 # ── the run ───────────────────────────────────────────────────────────────
+
+
+def test_slice_keeps_a_mechanical_pair(corpus):
+    """A smaller ``SLICE`` must not empty the mechanical assertion.
+
+    The ordering test below compares arms on mechanical families only; it is
+    meaningful while the slice holds a positive and a negative control of at
+    least one of them, and spans more than one family.
+    """
+    chosen = harness._balanced_slice(corpus.split("dev"), SLICE)
+    controls: dict[str, set[str]] = {}
+    for episode in chosen:
+        controls.setdefault(episode.family, set()).add(episode.control)
+    assert len(controls) > 1, controls
+    paired = [
+        family for family, seen in controls.items()
+        if family in MECHANICAL_FAMILIES and {"positive", "negative"} <= seen
+    ]
+    assert paired, f"slice of {SLICE} has no mechanical family with both controls: {controls}"
 
 
 def test_slice_runs_every_arm_over_every_question(sliced_run):

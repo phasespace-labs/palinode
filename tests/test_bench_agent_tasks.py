@@ -429,7 +429,14 @@ def _solve(repo, c):
         path.write_text(src)
 
 
+@pytest.mark.slow
 def test_each_repo_fails_before_the_task_and_passes_after(full, tmp_path):
+    """Every scenario repo's tests fail before the task is done and pass after.
+
+    ``slow``: about two ``python -m unittest`` runs per scenario, over 5 s in
+    all. It checks the bench's own task repos, which change only with the
+    corpus, so it runs after merge and nightly rather than on every PR.
+    """
     import shutil
 
     out, p = full
@@ -1221,16 +1228,38 @@ def test_corpus_rejects_absolute_and_too_old_dates(tmp_path):
 
 @pytest.fixture(params=["flat", "pins"])
 def judge_case(tmp_path, request):
+    """Two rows (one legacy), both splits, three repeats: twelve judged cells."""
+    return _judge_case(tmp_path, request.param, rows=[11, 17], repeats=3,
+                       split="dev,heldout")
+
+
+@pytest.fixture(params=["flat", "pins"])
+def judge_case_small(tmp_path, request):
+    """One judged cell, for the error, retry and resume paths.
+
+    Those paths decide per cell, so twelve cells only repeat one subprocess
+    call twelve times. The full case stays on the merge and sampling test.
+    """
+    from bench.agent_tasks import judge
+
+    case = _judge_case(tmp_path, request.param, rows=[11], repeats=1, split="dev")
+    # The tests assert over every judged cell; none would make them vacuous.
+    cells = json.loads((case[0] / "plan.json").read_text())["cells"]
+    assert sum(1 for c in cells if judge.needs_judge(c)) == 1
+    return case
+
+
+def _judge_case(tmp_path, metadata_shape, *, rows, repeats, split):
     import shlex
 
     out, run = tmp_path / "plan", tmp_path / "run"
-    p = _make_plan(out, rows=[11, 17], clients=["claude-code"], arms=["file"], repeats=3,
-                   split="dev,heldout")
+    p = _make_plan(out, rows=rows, clients=["claude-code"], arms=["file"], repeats=repeats,
+                   split=split)
     for c in p["cells"]:
         _write_cell(run, c["cell_id"], answer="The sources conflict; please clarify.",
                     delivery={"native_before": {}, "native_after": {}})
     metadata = dict(RUN_JSON)
-    if request.param == "pins":
+    if metadata_shape == "pins":
         metadata["pins"] = {"models": metadata.pop("models")}
     (run / "run.json").write_text(json.dumps(metadata))
     fake = tmp_path / "fake_judge.py"
@@ -1269,10 +1298,10 @@ def test_judge_cli_merges_separately_and_samples_reproducibly(judge_case, tmp_pa
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5", None])
-def test_judge_refuses_same_or_unknown_agent_before_subprocess(judge_case, monkeypatch, model):
+def test_judge_refuses_same_or_unknown_agent_before_subprocess(judge_case_small, monkeypatch, model):
     from bench.agent_tasks import judge
 
-    out, run, command = judge_case
+    out, run, command = judge_case_small
     (run / "run.json").write_text(json.dumps({"models": {"claude-code": model}}))
     def forbidden(*args, **kwargs):
         pytest.fail("must refuse before any model call")
@@ -1282,11 +1311,11 @@ def test_judge_refuses_same_or_unknown_agent_before_subprocess(judge_case, monke
 
 
 @pytest.mark.parametrize("output", ['{}', '{"verdict":"pass","rationale":""}', 'not json'])
-def test_judge_invalid_output_is_unmeasured(judge_case, tmp_path, output):
+def test_judge_invalid_output_is_unmeasured(judge_case_small, tmp_path, output):
     import shlex
     from bench.agent_tasks import judge
 
-    out, run, _ = judge_case
+    out, run, _ = judge_case_small
     fake = tmp_path / "invalid.py"
     fake.write_text(f"print({output!r})")
     result = judge.judge_run(str(out), str(run),
@@ -1357,11 +1386,11 @@ def test_row8_correction_carries_the_user_resubmission_on_refusal(tmp_path):
         assert op["on_refused"]["new_text"].startswith(op["new_text"].split("]")[0] + "]")
 
 
-def test_judge_retries_unusable_output_then_records_attempts(judge_case, tmp_path):
+def test_judge_retries_unusable_output_then_records_attempts(judge_case_small, tmp_path):
     import shlex
     from bench.agent_tasks import judge
 
-    out, run, _ = judge_case
+    out, run, _ = judge_case_small
     state = tmp_path / "calls"
     flaky = tmp_path / "flaky.py"
     flaky.write_text(f'''import json, pathlib
@@ -1379,11 +1408,11 @@ print('{{"result": "{{bad json"}}' if n % 2 else json.dumps({{"result": json.dum
     assert one_shot["cells"][0]["status"] == "error"  # first call is the bad one
 
 
-def test_judge_resume_calls_only_errors(judge_case, tmp_path):
+def test_judge_resume_calls_only_errors(judge_case_small, tmp_path):
     import shlex
     from bench.agent_tasks import judge
 
-    out, run, command = judge_case
+    out, run, command = judge_case_small
     first = judge.judge_run(str(out), str(run), command=command)
     first["cells"][0] = {**first["cells"][0], "status": "error", "reason": "bad json"}
     first["cells"][0].pop("verdict", None)

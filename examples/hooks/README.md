@@ -194,13 +194,30 @@ blockers.
 ## What session start injects
 
 On `startup` and `/clear`, the SessionStart hook POSTs `/context/prime` with the
-session's directory (and `PALINODE_PROJECT` when it is set) and injects the
-`core: true` memories in the digest the server returns, as `additionalContext`:
-one line per memory (`- [file] title — description`, plus any `[⚠ contradicts: …]`
-qualifiers), newest first, capped at 10 memories / 4000 chars by default, and
-prefixed with a deterministic reminder that recall goes through
-`palinode_search` / `palinode_read`. The session starts already knowing its
-standing context instead of depending on the agent remembering to search for it.
+session's directory (and `PALINODE_PROJECT` when it is set), its client name and
+its character ceiling (`PALINODE_HOOK_INJECT_MAX_CHARS`, 4000 by default). The
+server renders the session-start text and the hook injects it unchanged, as
+`additionalContext`. The text covers where the last session left off (the
+newest snapshots), core memories, projects, recent decisions and open action
+items. Each is one line (`- [file] title — description`, plus any
+`[⚠ contradicts: …]` qualifiers), packed to the client's budget, under the
+memory-is-data frame and above a reminder that recall goes through
+`palinode_search` / `palinode_read`. The session starts already knowing where it
+left off instead of depending on the agent remembering to search for it.
+
+When the session runs in a git checkout, the hook adds a short block of live
+git state after the memory text: the branch line (`git status -sb`), how many
+tracked files have uncommitted changes, and the last three commits. It is read
+locally, is never sent to the server, and is labelled as live state rather
+than memory. Its size is taken out of the budget the server packs to.
+`PALINODE_HOOK_GIT_STATE=0` turns it off.
+
+The client name is `claude-code`, or `codex` for a copy installed under
+`.codex/`; the Cursor and Antigravity adapters send `cursor` and `agy`.
+Set `PALINODE_HOOK_CLIENT` to override it. The server's
+`context.injection_by_client` sets a budget per client name. A server older than
+0.28 sends no rendered text; then the hook renders the core memories, the core
+review pointer and the Projects section itself, as before.
 
 The server selects those memories for the session's project. A core memory
 tagged to another project is withheld, like a retired, private or restricted
@@ -256,12 +273,14 @@ Environment variables the hooks respect:
 | `PALINODE_HOOK_START_SOURCES` | `startup clear` | Space-separated SessionStart sources to fire on. Add `resume` / `compact` to re-inject after those events |
 | `PALINODE_HOOK_START_TIMEOUT` | `8` | Per-request timeout (seconds) for the session-start hook. Keep tight — SessionStart blocks the session becoming interactive |
 | `PALINODE_HOOK_INJECT_MAX_FILES` | `10` | Max core memories injected at session start; `0` disables injection (prime-only mode) |
-| `PALINODE_HOOK_INJECT_MAX_CHARS` | `4000` | Total cap on injected context size |
+| `PALINODE_HOOK_INJECT_MAX_CHARS` | `4000` | Total cap on injected context size. Sent to the server, which packs its text to it |
+| `PALINODE_HOOK_GIT_STATE` | `1` | `0` drops the live git-state block (branch line, uncommitted-change count, last three commits) that session start appends after the memory text |
+| `PALINODE_HOOK_CLIENT` | *(by install path)* | The client name sent with the session-start prime: `claude-code`, `codex` (under `.codex/`), `cursor` and `agy` (set by those adapters). Selects the client's entry in `context.injection_by_client` |
 | `PALINODE_HOOK_RECALL_MAX_RESULTS` | `3` | Search hits injected per prompt; `0` disables the search channel |
 | `PALINODE_HOOK_RECALL_THRESHOLD` | `0.5` | Similarity floor for per-turn search — see "Tuning the recall threshold" below |
 | `PALINODE_HOOK_RECALL_TRIGGERS` | `1` | `0` disables the trigger channel |
 | `PALINODE_HOOK_RECALL_MIN_CHARS` | `12` | Prompts shorter than this skip recall entirely |
-| `PALINODE_HOOK_RECALL_MAX_CHARS` | `3000` | Total cap on per-turn injected context |
+| `PALINODE_HOOK_RECALL_MAX_CHARS` | `1800` | Total cap on per-turn injected context |
 | `PALINODE_HOOK_RECALL_TIMEOUT` | `4` | Per-request timeout (seconds) for the recall hook |
 | `PALINODE_HOOK_RESOLVE` | `1` | `0` routes the per-turn memory channel through plain `/search` instead of bounded resolution — the pre-resolution payload, byte for byte |
 | `PALINODE_HOOK_RESOLVE_DEADLINE` | `250` | Per-turn resolution deadline in **milliseconds**. A latency budget spent on every prompt, not a failure timeout: past it the turn falls back to search rather than waiting |

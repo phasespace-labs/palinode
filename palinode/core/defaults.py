@@ -89,6 +89,12 @@ SAVE_SOURCE_API_DEFAULT: str = "api"
 #: the job ``retrieval.other_projects_withheld`` does in a search receipt.
 LIST_OTHER_PROJECTS_WITHHELD_HEADER: str = "X-Palinode-Other-Projects-Withheld"
 
+#: HTTP response header on a ``GET /list`` with ``since_days``: how many
+#: records the window left out because they carry no ``last_updated`` or
+#: ``created_at`` — the job ``retrieval.undated_withheld`` does in a search
+#: receipt.
+LIST_UNDATED_WITHHELD_HEADER: str = "X-Palinode-Undated-Withheld"
+
 
 # ── Session-end timeouts ──────────────────────────────────────────────
 

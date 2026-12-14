@@ -80,6 +80,18 @@ bundle says so out loud:
 dropped groups and ``omitted_conflict_refs`` lists their refs. Budget pressure
 can make an answer smaller; it can never make a contested answer look settled.
 
+Compact rendering
+-----------------
+
+A ``prompt`` request (the per-turn hook's) is rendered compactly. A standing
+assertion keeps its row, its qualifications and its lineage pointers, its
+contested unlinked discoveries, and the plain unlinked ones tagged to the
+request's own project (as many as the full rendering shows). Plain unlinked
+records that are global or another project's, the ``+N more unlinked``
+pointer, and the ``why:`` and ``revision:`` lines are left out of the text,
+and so is the ``Retrieval:`` line when anything was delivered. The structured
+result is unchanged, and an explicit resolve shows all of it.
+
 ``max_chars`` bounds the **rendered** bundle — frame and section labels
 included — so a consumer with a hard injection budget can pass it through and
 trust the result to fit, instead of slicing the text afterwards and cutting a
@@ -171,6 +183,8 @@ from palinode.core.resolution import (
 from palinode.core.scoring import describe_other_projects_withheld, other_project_label
 from palinode.core.scope import (
     ScopeChain,
+    alias_index,
+    canonical_project,
     other_project,
     project_entities,
     with_other_projects,
@@ -351,6 +365,9 @@ class Discovery:
     other_project: tuple[str, ...] = ()
     contested: bool = False
     this_project: str | None = field(default=None, repr=False, compare=False)
+    #: Tagged to the request's own project. The compact rendering keeps these
+    #: plain discoveries and drops global and other-project ones.
+    same_project: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -379,6 +396,9 @@ class Selected:
     withheld_replaces: tuple[str, ...] = field(default=(), repr=False)
     #: Only the rendered statement is shortened; structured evidence stays full.
     trimmed_statement: str | None = field(default=None, repr=False)
+    #: Rendered in the compact form a ``prompt`` request gets. Text only: the
+    #: structured fields above are the same either way.
+    compact: bool = field(default=False, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -488,6 +508,9 @@ class Bundle:
     history_withheld: int = 0
     retrieval: dict[str, Any] | None = None
     retrieval_text: str | None = field(default=None, repr=False)
+    #: Rendered compactly (a ``prompt`` request): the ``Retrieval:`` line is
+    #: left out when anything was delivered. In-process only.
+    compact: bool = field(default=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -854,8 +877,24 @@ def _discoveries(
             other_project=view.other_project if view else (),
             contested=rec.currency == "contested" or bool(rec.meta.get("contradicts")),
             this_project=view.this_project if view else None,
+            same_project=_names_project(rec.meta, view.this_project if view else None),
         ))
     return tuple(out)
+
+
+def _names_project(meta: dict[str, Any] | None, project: str | None) -> bool:
+    """Does the record name *project* among its ``project/*`` entities?
+
+    Compared the way isolation compares: case-insensitively, with aliases
+    counted as their canonical project. A record naming no project is global,
+    not the project's own.
+    """
+    tagged = project_entities(meta or {}) if project else []
+    if not tagged:
+        return False
+    index = alias_index()
+    target = canonical_project(project, index)
+    return any(canonical_project(ref, index) == target for ref in tagged)
 
 
 def _replacement_records(seed: SeedEvidence) -> dict[str, EvidenceRecord]:
@@ -1439,12 +1478,14 @@ def _render_selected(item: Selected) -> list[str]:
     for found in shown:
         lines.append(_render_discovery(found))
     omitted = len(item.discovered) - len(shown)
-    if omitted:
+    if omitted and not item.compact:
         lines.append(
             f'    +{omitted} more unlinked: palinode search "{item.assertion.ref}" --resolve full'
         )
     if item.assertion.qualifiers:
         lines.append(f"    qualifiers: {', '.join(item.assertion.qualifiers)}")
+    if item.compact:
+        return lines
     if item.reasons:
         lines.append(f"    why: {', '.join(item.reasons)}")
     if item.assertion.revision and not minimal:
@@ -1453,8 +1494,14 @@ def _render_selected(item: Selected) -> list[str]:
 
 
 def _shown_discoveries(item: Selected) -> tuple[Discovery, ...]:
+    """The unlinked discoveries the text names: every contested one, and up to
+    a few plain ones unless the row is minimal. A compact row's plain ones are
+    only those tagged to the request's own project."""
     limit = 0 if item.trimmed_statement is not None else RENDERED_DISCOVERIES
-    plain = [d for d in item.discovered if not d.contested][:limit]
+    plain = [
+        d for d in item.discovered
+        if not d.contested and (d.same_project or not item.compact)
+    ][:limit]
     return tuple(d for d in item.discovered if d.contested or d in plain)
 
 
@@ -1564,7 +1611,9 @@ def render_bundle(bundle: Bundle) -> str:
     out.append(
         f"Coverage: {status}" + (f" ({', '.join(reasons)})" if reasons else "")
     )
-    if bundle.retrieval:
+    delivered = (bundle.selected or bundle.conflicts or bundle.replaced
+                 or bundle.insufficient or bundle.omitted_conflicts)
+    if bundle.retrieval and not (bundle.compact and delivered):
         out.append(bundle.retrieval_text or _retrieval_line(bundle.retrieval))
     if bundle.receipt_ref:
         out.append(f"Receipt: {bundle.receipt_ref}")
@@ -1762,7 +1811,7 @@ def build_bundle(
         from palinode.core.prompt_query import shape_prompt
         discovery_query = shape_prompt(discovery_query)
     terms = set(re.findall(r"\w+", discovery_query.lower())) - store.FTS_STOPWORDS
-    selected = [replace(item, discovered=tuple(sorted(
+    selected = [replace(item, compact=request.prompt, discovered=tuple(sorted(
         item.discovered,
         key=lambda d: -len(terms & set(re.findall(r"\w+", f"{d.ref} {d.statement}".lower()))),
     ))) for item in selected]
@@ -1802,6 +1851,13 @@ def build_bundle(
         withheld_line=other_withheld > 0,
     )
     retrieval_text = _retrieval_line(retrieval)
+    if retrieval and request.prompt:
+        # The compact text carries no Retrieval line when anything is
+        # delivered, so only the line an empty selection gets is charged.
+        retrieval_text = (
+            f"Match confidence: {retrieval['confidence']}; "
+            "no current selection (retired records withheld)."
+        )
     retrieval_compact = False
     if retrieval and frame_chars + len(retrieval_text) + 1 > request.budget.max_chars:
         # At tiny budgets keep the verdict in text; full arm evidence remains
@@ -1843,6 +1899,10 @@ def build_bundle(
         retrieval_text = f"Match confidence: {retrieval['confidence']}; no current selection ({why})."
     elif retrieval and retrieval_compact:
         retrieval_text = f"Match confidence: {retrieval['confidence']}"
+    elif retrieval and request.prompt:
+        # Not rendered (something was delivered); keep the true diagnostic
+        # rather than the empty-selection line charged above.
+        retrieval_text = _retrieval_line(retrieval)
 
     mentioned: list[str] = []
     for item in packed.selected:
@@ -1919,6 +1979,7 @@ def build_bundle(
         other_projects_withheld=other_withheld,
         isolation_project=chain.project if chain is not None else None,
         history_withheld=len(withheld),
+        compact=request.prompt,
     )
 
 

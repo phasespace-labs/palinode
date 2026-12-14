@@ -1,5 +1,5 @@
 #!/bin/bash
-# palinode-hook-version: 0.24.0
+# palinode-hook-version: 0.28.0
 # palinode-cursor-hook.sh — run a Palinode Claude Code hook under Cursor.
 #
 # Cursor's hooks hand over a different payload and read a different answer
@@ -67,7 +67,9 @@ PAYLOAD=$(printf '%s' "$INPUT" | jq -c --arg cwd "$CWD" --arg event "$EVENT" '{
     prompt: (.prompt // "")
   }' 2>/dev/null) || { printf '%s\n' "$ALLOW"; exit 0; }
 
-OUT=$(printf '%s' "$PAYLOAD" | bash "$SCRIPT" 2>/dev/null) || OUT=""
+# The client name the session-start script sends, so the server packs its
+# text to this client's budget (context.injection_by_client).
+OUT=$(printf '%s' "$PAYLOAD" | PALINODE_HOOK_CLIENT="${PALINODE_HOOK_CLIENT:-cursor}" bash "$SCRIPT" 2>/dev/null) || OUT=""
 CONTEXT=$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null) || CONTEXT=""
 
 if [ -z "$CONTEXT" ]; then

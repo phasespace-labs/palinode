@@ -42,6 +42,9 @@ DIGEST_KEYS = {
     # The delivery receipt for this digest — which records, at which exact
     # revisions, this session was primed with (palinode.core.receipt).
     "receipt",
+    # The session-start text rendered from this digest, which the hooks and
+    # plugins inject as they receive it; empty when the digest is empty.
+    "text",
     # Present whenever an injection budget is configured (it is, by default):
     # what the payload cost and what the budget withheld. A digest built with
     # both caps at 0 carries neither this nor `_contested_partial`; see
@@ -101,13 +104,10 @@ def all_level_memory_dir(scoped_memory_dir, tmp_path):
 
 
 @pytest.mark.parametrize("level", NON_PROJECT_LEVELS)
-@pytest.mark.parametrize("entity_ref", [False, True], ids=["bare", "entity-ref"])
-def test_nonproject_override_forms_select_same_scoped_core(
-    all_level_memory_dir, level, entity_ref,
-):
+def test_nonproject_override_forms_select_same_scoped_core(all_level_memory_dir, level):
+    """The bare value and the entity-ref form select the same scoped core."""
     bare = client.post("/context/prime", json={"scope": {level: "abc"}})
-    value = f"{level}/abc" if entity_ref else "abc"
-    res = client.post("/context/prime", json={"scope": {level: value}})
+    res = client.post("/context/prime", json={"scope": {level: f"{level}/abc"}})
     assert bare.status_code == res.status_code == 200
     expected = ([f"{level}/abc"], {"decisions/legacy.md", f"decisions/{level}-abc.md"})
     assert (bare.json()["scope_chain"], _core_files(bare)) == expected

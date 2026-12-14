@@ -160,6 +160,32 @@ plain-sounding embedded instruction can still get carried out.
   forget that…" request. See [`docs/CORRECTIONS.md`](docs/CORRECTIONS.md)
   and [`docs/DATA-LIFECYCLE.md`](docs/DATA-LIFECYCLE.md).
 
+## Credential values in memory
+
+Every memory file is committed to git, and a store is often pushed to a
+remote. Removing a value from git history takes a history rewrite. So before
+anything is written, saves, session-ends and handoff imports are checked for
+credential values:
+
+- **An explicit save or session-end is refused** (HTTP 400 on every surface).
+  The refusal names the field, the kind and the position, for example
+  `content: a GitHub token at line 2, column 7`. Nothing is written.
+- **An automatic capture is redacted.** The SessionEnd floor, the plugin
+  captures and the compaction checkpoint have each value replaced by
+  `[credential removed: <kind>]`, and the response lists what was removed in
+  `credentials_redacted`.
+- **The value is never echoed.** It does not appear in a refusal, a log line,
+  a response or the MCP audit log, which redacts credential values in the
+  arguments it records.
+
+The check looks for provider-prefixed keys (Anthropic, OpenAI, GitHub, GitLab,
+AWS, Slack, Stripe live, Google, Hugging Face, npm, PyPI), PEM private-key
+blocks, JWTs, a value after `Bearer` and a labelled `aws_secret_access_key`.
+It favours precision: hashes, UUIDs, unlabelled base64, placeholders such as
+`Bearer <token>`, and passwords in URLs are not matched. A credential in another
+format still gets through, so keep secrets in your secret store and refer to
+them by name.
+
 ## API authentication
 
 The Palinode API server (default port 6340) supports an optional bearer-token
@@ -263,6 +289,10 @@ Unauthorized` and clients reconnect with the new token.
   exposure, front the API and the MCP HTTP transport with a reverse proxy that
   enforces auth, or restrict access at the network layer (VPN, Tailscale ACLs,
   firewall).
+- The closest thing to a scope is per instance: an HTTP MCP process run with
+  `PALINODE_MCP_READ_ONLY=1` refuses every tool that writes memory, and
+  `PALINODE_MCP_CLIENT_TOKEN` gives that process its own token for `/mcp/`.
+  See [docs/AGENTS-AND-BOTS.md](docs/AGENTS-AND-BOTS.md#a-read-only-bot-a-read-only-instance).
 
 The token comparison is constant-time (`hmac.compare_digest`) and the
 expected header is pre-encoded at startup, so the hot path is a single

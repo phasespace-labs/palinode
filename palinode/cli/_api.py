@@ -328,6 +328,9 @@ class PalinodeAPI:
         include_inbox: bool | None = None,
         project: str | None = None,
         include_other_projects: bool | None = None,
+        sort: str | None = None,
+        since_days: int | None = None,
+        name: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """:meth:`list_files`, optionally scoped to ``project`` as search is.
 
@@ -336,13 +339,40 @@ class PalinodeAPI:
         in a response header so the body stays the bare array. Zero when
         unscoped. ``include_other_projects`` keeps them, labelled.
         """
-        from palinode.core.defaults import LIST_OTHER_PROJECTS_WITHHELD_HEADER
+        rows, withheld, _ = self.list_files_window(
+            category=category, core_only=core_only,
+            include_retired_core=include_retired_core, where=where,
+            include_inbox=include_inbox, project=project,
+            include_other_projects=include_other_projects,
+            sort=sort, since_days=since_days, name=name,
+        )
+        return rows, withheld
+
+    def list_files_window(
+        self,
+        category: str | None = None,
+        core_only: bool | None = None,
+        include_retired_core: bool | None = None,
+        where: list[str] | None = None,
+        include_inbox: bool | None = None,
+        project: str | None = None,
+        include_other_projects: bool | None = None,
+        sort: str | None = None,
+        since_days: int | None = None,
+        name: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int, int]:
+        """:meth:`list_files_scoped`, plus how many undated records ``since_days`` left out."""
+        from palinode.core.defaults import (
+            LIST_OTHER_PROJECTS_WITHHELD_HEADER,
+            LIST_UNDATED_WITHHELD_HEADER,
+        )
 
         # ADR-022: the spec decides what reaches the API; an unset param is absent.
         params: dict = build_payload(LIST_SPEC.params, {
             "category": category, "core_only": core_only,
             "where": list(where) if where else None, "include_inbox": include_inbox,
             "include_other_projects": include_other_projects,
+            "sort": sort, "since_days": since_days, "name": name,
         })
         if include_retired_core:
             params["include_retired_core"] = True
@@ -350,11 +380,18 @@ class PalinodeAPI:
             params["project"] = project
         response = self.client.get("/list", params=params)
         response.raise_for_status()
-        try:
-            withheld = int(response.headers.get(LIST_OTHER_PROJECTS_WITHHELD_HEADER) or 0)
-        except ValueError:
-            withheld = 0
-        return response.json(), withheld
+
+        def _count(header: str) -> int:
+            try:
+                return int(response.headers.get(header) or 0)
+            except ValueError:
+                return 0
+
+        return (
+            response.json(),
+            _count(LIST_OTHER_PROJECTS_WITHHELD_HEADER),
+            _count(LIST_UNDATED_WITHHELD_HEADER),
+        )
 
     def lint(
         self,

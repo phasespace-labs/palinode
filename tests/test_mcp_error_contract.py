@@ -298,6 +298,15 @@ def test_the_smoke_suite_imports_rather_than_mirrors() -> None:
     An equal-but-separate tuple is exactly the state this fixed: it passes a
     value comparison on the day it is written and drifts silently thereafter.
     """
+    import importlib
+    import sys
+
     from tests.integration import _smoke_args
 
-    assert _smoke_args.DISPATCH_ERROR_PREFIXES is DISPATCH_ERROR_PREFIXES
+    # Compare against palinode.mcp as it is loaded now, after re-importing the
+    # smoke module from it. Another test may reload palinode.mcp (the HTTP
+    # bearer gate test does), which rebuilds the tuple; this module's own
+    # import-time copy would then be a stale object and the check would fail
+    # on test order, not on the mirroring it is about.
+    importlib.reload(_smoke_args)
+    assert _smoke_args.DISPATCH_ERROR_PREFIXES is sys.modules["palinode.mcp"].DISPATCH_ERROR_PREFIXES

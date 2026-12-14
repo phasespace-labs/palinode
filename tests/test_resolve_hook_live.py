@@ -55,10 +55,34 @@ def test_hook_delivers_bounded_or_minimal_assertion(mem, live_api, minimal):
     context = _run_hook(mem, live_api, "watermark bounded nightly windows",
                         PALINODE_PROJECT="demo", PALINODE_HOOK_RECALL_MAX_CHARS="2000")
     assert "decisions/window" in context
-    assert "more unlinked: palinode search" in context
+    # The hook asks for the compact rendering: the project's own unlinked
+    # records are named (all four are project/demo's), but not the pointer to
+    # the rest, and no diagnostics.
     assert context.count("also found (unlinked)") == (0 if minimal else 3)
+    assert "more unlinked" not in context
+    assert "Retrieval:" not in context and "    why:" not in context
     if minimal:
         assert "demoted" in context and "[trimmed]" in context
+
+def test_the_hook_still_shows_a_contested_discovery(mem, live_api):
+    """Compact per-prompt recall drops a global unlinked record, never a contested one."""
+    topic = "topic/scheduling"
+    _write(mem, "decisions/window.md", "Watermark advances in bounded nightly windows.",
+           type="Decision", status="active", date="2026-09-01",
+           entities=["project/demo", topic])
+    for i in range(3):
+        _write(mem, f"insights/global-{i}.md", "An independent observation about scheduling.",
+               type="Insight", status="active", date="2026-09-01", entities=[topic])
+    _write(mem, "insights/global-contested.md",
+           "An independent observation about scheduling.",
+           type="Insight", status="active", date="2026-09-01", entities=[topic],
+           contradicts=["insights/global-0"])
+    context = _run_hook(mem, live_api, "watermark bounded nightly windows",
+                        PALINODE_PROJECT="demo")
+    assert "decisions/window" in context
+    assert "also found (unlinked): [insights/global-contested]" in context
+    assert context.count("also found (unlinked)") == 1
+    assert len(context) <= 1800
 
 # The hook's own default is 250 ms — a latency budget for a real deployment,
 # not an assertion about how fast this machine is. These tests pin the payload,
@@ -72,9 +96,12 @@ _GENEROUS_DEADLINE_MS = "10000"
 _GENEROUS_CURL_TIMEOUT_S = "30"
 
 
-@pytest.fixture()
-def live_api(mem):
-    """A real uvicorn serving the real app over the ``mem`` store."""
+#: One running server per test module, keyed by the module's node id.
+_MODULE_SERVERS: dict[str, str] = {}
+
+
+def _start_server(module: pytest.Module) -> str:
+    """Start uvicorn for ``module`` and stop it when the module finishes."""
     import uvicorn
 
     from palinode.api import server
@@ -83,15 +110,34 @@ def live_api(mem):
     srv = uvicorn.Server(config)
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
-    try:
-        deadline = time.monotonic() + 15
-        while not srv.started and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert srv.started, "uvicorn did not start in time"
-        yield f"http://127.0.0.1:{srv.servers[0].sockets[0].getsockname()[1]}"
-    finally:
+
+    def stop() -> None:
+        _MODULE_SERVERS.pop(module.nodeid, None)
         srv.should_exit = True
         thread.join(timeout=15)
+
+    module.addfinalizer(stop)
+    deadline = time.monotonic() + 15
+    while not srv.started and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert srv.started, "uvicorn did not start in time"
+    url = f"http://127.0.0.1:{srv.servers[0].sockets[0].getsockname()[1]}"
+    _MODULE_SERVERS[module.nodeid] = url
+    return url
+
+
+@pytest.fixture()
+def live_api(mem, request):
+    """A real uvicorn serving the real app over the ``mem`` store.
+
+    The app reads the store from the process config on every request, so one
+    server per test module serves each test's own ``mem``: the store, its
+    capture controls and its database are all per test. Only the server
+    process is shared, as it already shared every process-wide cache with the
+    in-process clients. The server is stopped when the module finishes.
+    """
+    module = request.node.getparent(pytest.Module)
+    return _MODULE_SERVERS.get(module.nodeid) or _start_server(module)
 
 
 def _run_hook(tmp_path, api_url: str, prompt: str, **env) -> str:
@@ -173,7 +219,9 @@ def test_an_unlinked_correction_reaches_the_session(live_api, mem, tmp_path):
     vocabulary with the prompt — the fallback discovery is what finds it, and
     before this it went into the payload and out of the text. A session that
     is told the retry policy without being told a correction exists has been
-    told the wrong thing confidently.
+    told the wrong thing confidently. The per-prompt text is compact, and it
+    keeps this line because the correction is tagged to the session's own
+    project.
     """
     seed_unlinked_correction(mem)
     context = _run_hook(tmp_path, live_api, "what is the orbit client retry policy?",
@@ -236,32 +284,6 @@ def test_a_tight_budget_keeps_the_conflict_whole_or_names_it(
             assert "]" in line, f"a row arrived half-rendered: {line!r}"
 
 
-def test_a_budget_too_small_to_answer_honestly_injects_nothing(live_api, mem, tmp_path):
-    """No room for a resolved answer is silence, not a one-sided search hit."""
-    seed_conflict(mem)
-    context = _run_hook(
-        tmp_path, live_api, "which region does the cache cluster run in?",
-        PALINODE_HOOK_RECALL_MAX_CHARS="200",
-    )
-    assert context == ""
-
-
-def test_deadline_exhaustion_marks_the_fallback(live_api, mem, tmp_path):
-    """A 1 ms deadline cannot be met. The turn still answers — and says how."""
-    seed_current(mem)
-    context = _run_hook(
-        tmp_path, live_api, "which endpoint does production serve traffic from?",
-        PALINODE_HOOK_RESOLVE_DEADLINE="1",
-    )
-    if not context:
-        pytest.skip("search recalled nothing on this store; nothing to mark")
-    assert "resolution unavailable (deadline)" in context
-    assert "### Related memories" in context
-    assert _scripted_consumer(context) is None, (
-        "the fallback must not present an unchecked hit as a resolved current answer"
-    )
-
-
 def test_deadline_fallback_withholds_another_projects_record(live_api, mem, tmp_path):
     """The fallback /search must leave out what /resolve withholds.
 
@@ -287,7 +309,11 @@ def test_deadline_fallback_withholds_another_projects_record(live_api, mem, tmp_
 def test_deadline_fallback_still_delivers_the_same_projects_record(live_api, mem, tmp_path):
     """The scoped fallback is not a stricter filter than /resolve — same
     project still gets its own record, exactly as the unscoped fallback used
-    to (and as /resolve itself does)."""
+    to (and as /resolve itself does).
+
+    A 1 ms deadline cannot be met. The turn still answers, and says how: the
+    fallback is marked, and does not read as a resolved current answer.
+    """
     seed_current(mem)
     context = _run_hook(
         tmp_path, live_api, "which endpoint does production serve traffic from?",
@@ -297,3 +323,6 @@ def test_deadline_fallback_still_delivers_the_same_projects_record(live_api, mem
     assert "### Related memories" in context
     assert "decisions/endpoint-v2" in context
     assert "endpoint bravo" in context
+    assert _scripted_consumer(context) is None, (
+        "the fallback must not present an unchecked hit as a resolved current answer"
+    )

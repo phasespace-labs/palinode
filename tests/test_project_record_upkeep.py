@@ -352,7 +352,7 @@ def test_the_opt_in_needs_a_path(mem):
 
 
 def test_mcp_keeps_the_refusal_and_does_not_advertise_the_opt_in(mcp_via_api, mem):
-    """MCP's save schema is at its size budget, so the flag is CLI, REST and plugin only."""
+    """MCP's save schema is kept small, so the flag is CLI, REST and plugin only."""
     path = _legacy(mem)
     before = path.read_bytes()
     save_tool = next(t for t in mcp._all_tools() if t.name == "palinode_save")

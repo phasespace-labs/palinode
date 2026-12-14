@@ -4,6 +4,16 @@
   "scripts": {
     "palinode-session-start.sh": [
       {
+        "sha256": "29eba59e01ab3ca4c9a9535e8af737f5046dce1d8e6c5557afa34b65ada5c7c1",
+        "version": "0.28.0",
+        "released": "0.28.0"
+      },
+      {
+        "sha256": "baeef9f3c2b3abf9a54793610430869304a190a64c84fbe39cd6c7767447157d",
+        "version": "0.28.0",
+        "released": null
+      },
+      {
         "sha256": "8017bf576b1981eb0679dee803024cdf681c544f4d217c65ccb38acd6629f0e6",
         "version": "0.27.0",
         "released": "0.27.0"
@@ -208,6 +218,21 @@
     ],
     "palinode-user-prompt-submit.sh": [
       {
+        "sha256": "c7ab62db0d8d8b6312db259cb1cab5e839d761f83831c7919197f8792c320b81",
+        "version": "0.28.0",
+        "released": "0.28.0"
+      },
+      {
+        "sha256": "8ff37ae93febbd26cae7941879005d9ee05c65b0cb9099378d52285a3f52e4d2",
+        "version": "0.28.0",
+        "released": null
+      },
+      {
+        "sha256": "e0b839b99166aec1a5d7185cf711655df9b148056ea3e25304e965d344a23219",
+        "version": "0.28.0",
+        "released": null
+      },
+      {
         "sha256": "4efa958417575c0a1fc180b86e7ba6e76f356f8cc77191bccac26bc48669fbd6",
         "version": "0.24.0",
         "released": "0.24.0"
@@ -327,12 +352,22 @@
     ],
     "palinode-cursor-hook.sh": [
       {
+        "sha256": "40eedf69ec0733e58f46ca4ec9910f2db4fc53e3e3e0b228a3eccc4a1dc6f2dd",
+        "version": "0.28.0",
+        "released": "0.28.0"
+      },
+      {
         "sha256": "df6c774dcd7766df2dbbc53dfa1e897528b550f88f275dd0f3eae65d840264d3",
         "version": "0.24.0",
         "released": "0.24.0"
       }
     ],
     "palinode-agy-hook.sh": [
+      {
+        "sha256": "77b5ffb3e0350a7ae0840a915a3e961459446166d24a5331172c88c1d87b10ac",
+        "version": "0.28.0",
+        "released": "0.28.0"
+      },
       {
         "sha256": "3a32750b03e52c02b5ef955f7cdb03f25d2fd04153acdc7d2984408993394090",
         "version": "0.24.0",

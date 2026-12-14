@@ -158,6 +158,7 @@ Config-vs-runtime consistency checks. No network. All `fast` except `consolidati
 | `process_env_drift` | warn / info | A running palinode-{api,mcp,watcher} has stale `PALINODE_DIR` |
 | `prompts_current` | warn / info | The store's consolidation prompts lag the ones shipped with this release |
 | `hooks_current` | warn / info | An installed palinode Claude Code or Codex hook differs from the copy shipped with this release |
+| `mcp_tool_surface` | info | Reports the MCP tool surface this install serves (`core` or `full`, and where it was set) and the estimated schema tokens of each, so the session-start cost of `full` is visible |
 | `consolidation_targets_tagged` | warn / info | A consolidation target document carries body bullets but no `<!-- fact:id -->` markers, so every pass over it proposes nothing |
 | `consolidation_schedule_effective` | warn / info | The cron line runs a `--days N` lookback that differs from the configured one, so the config states a scope no pass actually uses; or the nightly's catch-up bound is tighter than the activity gate's ceiling, which drops notes |
 | `consolidation_last_run` | error / warn / info | Consecutive consolidation passes have failed — error at a streak as long as the nightly's catch-up bound (the streak that pushes a watermark past it), warn at two |

@@ -326,6 +326,64 @@ def test_unverifiable_path_still_fails_closed_when_exclusions_exist(
         assert check == {"allowed": False, "reason": "invalid_scope", "policy_version": 1, "project": None}
 
 
+@pytest.fixture()
+def unreadable_repository_root(tmp_path: Path):
+    """A client's repository root under a directory this process cannot search.
+
+    The shape a SessionEnd hook sends from a linked worktree when the client
+    runs as root: the main repository root, ``/root/<repo>``, which a server
+    running as another user cannot inspect (EACCES).
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses directory permissions")
+    locked = tmp_path / "client-root"
+    (locked / "orbit" / ".git").mkdir(parents=True)
+    locked.chmod(0)
+    yield str(locked / "orbit")
+    locked.chmod(0o700)
+
+
+def test_an_unreadable_cwd_names_the_project_from_the_path_as_sent(
+    client: TestClient, unreadable_repository_root: str
+) -> None:
+    # Before: the path was dropped, the preflight returned no project, and the
+    # capture took the name of the worktree it ran in. Now it is named the way
+    # a repository root from another host is: by the path the client sent.
+    check = client.post("/controls/check", json={
+        "action": "capture", "automatic": True, "cwd": unreadable_repository_root,
+    }).json()
+    assert check["allowed"] is True and check["reason"] is None
+    assert check["project"] == "orbit"
+    recall = evaluate_capture_policy("recall", automatic=True, cwd=unreadable_repository_root)
+    assert recall.allowed and recall.project == "orbit"
+
+
+def test_an_unreadable_cwd_still_fails_closed_when_exclusions_exist(
+    client: TestClient, tmp_path: Path, unreadable_repository_root: str
+) -> None:
+    # A symlink this server cannot see could lead into an excluded directory,
+    # so with any exclusion configured the path is not trusted for scoping.
+    for exclusions in ({"excluded_paths": [str(tmp_path / "private")]},
+                       {"excluded_projects": ["some-other-project"]}):
+        assert client.post("/controls", json={"excluded_paths": [], "excluded_projects": [],
+                                              **exclusions}).status_code == 200
+        check = client.post("/controls/check", json={
+            "action": "capture", "automatic": True, "cwd": unreadable_repository_root,
+        }).json()
+        assert check == {"allowed": False, "reason": "invalid_scope", "policy_version": 1, "project": None}
+
+
+def test_a_malformed_cwd_is_still_dropped(client: TestClient, tmp_path: Path) -> None:
+    # Only a permission error is treated as "cannot see here"; a symlink loop
+    # is unverifiable and names nothing.
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    check = client.post("/controls/check", json={
+        "action": "capture", "automatic": True, "cwd": str(loop / "repo"),
+    }).json()
+    assert check["allowed"] is True and check["project"] is None
+
+
 def test_a_symlinked_cwd_is_scoped_by_the_path_as_written(
     client: TestClient, tmp_path: Path
 ) -> None:

@@ -77,14 +77,7 @@ def _snapshot(*roots: Path) -> dict[str, object]:
 # ── 1 · no path: the save is what it was ────────────────────────────────────
 
 class TestSaveWithoutPath:
-
-    def test_core_lands_in_the_types_folder_with_the_category_and_slug_id(self, memory_dir):
-        result = save_memory(content=_BODY, type="Insight", slug="probe")
-
-        assert _files(memory_dir) == ["insights/probe.md"]
-        assert result["id"] == "insights-probe"
-        assert "path" not in result
-        assert _read(memory_dir, "insights/probe.md").metadata["id"] == "insights-probe"
+    """The core and API answers for a slug save are pinned in ``test_save_path.py`` (A10)."""
 
     def test_core_derived_slug_gives_the_same_shape(self, memory_dir):
         result = save_memory(content="Quokka marmalade ledger\n\nbody", type="Decision")
@@ -92,14 +85,6 @@ class TestSaveWithoutPath:
         assert _files(memory_dir) == ["decisions/quokka-marmalade-ledger.md"]
         assert result["id"] == "decisions-quokka-marmalade-ledger"
         assert "path" not in result
-
-    def test_api_answers_without_a_path_key(self, client, memory_dir):
-        answer = _api_save(client, slug="probe").json()
-
-        assert _files(memory_dir) == ["insights/probe.md"]
-        assert answer["id"] == "insights-probe"
-        assert answer["rel_path"] == "insights/probe.md"
-        assert "path" not in answer
 
     def test_mcp_receipt_names_the_category_and_slug_file(self, mcp_via_api, memory_dir):
         text = _mcp_save(slug="probe")
@@ -125,7 +110,7 @@ class TestReservedFolders:
 
     @pytest.mark.parametrize("folder", sorted(ALWAYS_SKIP))
     @pytest.mark.parametrize("shape", ["{folder}/x.md", "team/{folder}/x.md", "a/{folder}/b/x.md"])
-    def test_api_refuses_every_folder_the_indexes_skip_and_makes_no_folder(
+    def test_api_and_core_refuse_every_folder_the_indexes_skip_and_make_no_folder(
         self, client, memory_dir, folder, shape
     ):
         written = shape.format(folder=folder)
@@ -137,17 +122,14 @@ class TestReservedFolders:
         assert _files(memory_dir) == []
         assert _directories(memory_dir) == []
 
-    @pytest.mark.parametrize("folder", sorted(ALWAYS_SKIP))
-    @pytest.mark.parametrize("shape", ["{folder}/x.md", "team/{folder}/x.md", "a/{folder}/b/x.md"])
-    def test_core_names_the_folder_apart_from_the_path(self, memory_dir, folder, shape):
-        written = shape.format(folder=folder)
-
         with pytest.raises(SaveValidationError) as raised:
             save_memory(content=_BODY, type="Insight", path=written)
 
+        # The core names the folder apart from the path.
         said = str(raised.value).replace(repr(written), "").lower()
         assert "reserved" in said, said
         assert folder in said, said
+        assert _directories(memory_dir) == []
 
     @pytest.mark.parametrize(
         "written, folder",
@@ -273,38 +255,28 @@ def outside(tmp_path) -> Path:
 class TestSymbolicLinks:
 
     @pytest.mark.parametrize("condition", list(_LINKS))
-    def test_core_refuses_with_the_message_that_names_the_link(self, memory_dir, outside, condition):
+    def test_api_and_core_refuse_naming_the_link_and_write_nothing_through_it(
+        self, client, memory_dir, outside, condition
+    ):
         written, linked = _LINKS[condition](memory_dir, outside)
-
-        with pytest.raises(SaveValidationError) as raised:
-            save_memory(content=_BODY, type="Insight", path=written)
-
-        assert str(raised.value) == f"path {written!r} runs through {linked!r}, a symbolic link"
-
-    @pytest.mark.parametrize("condition", list(_LINKS))
-    def test_api_answers_a_4xx_that_names_the_link(self, client, memory_dir, outside, condition):
-        written, linked = _LINKS[condition](memory_dir, outside)
+        before = _snapshot(memory_dir, outside)
 
         res = _api_save(client, path=written)
 
         assert 400 <= res.status_code < 500, (condition, res.status_code, res.text)
         assert "symbolic link" in res.text, res.text
         assert repr(linked) in res.text, res.text
+        assert _snapshot(memory_dir, outside) == before
 
-    @pytest.mark.parametrize("condition", list(_LINKS))
-    def test_nothing_is_written_through_the_link_and_no_folder_is_made(
-        self, client, memory_dir, outside, condition
-    ):
-        written, _linked = _LINKS[condition](memory_dir, outside)
-        before = _snapshot(memory_dir, outside)
+        with pytest.raises(SaveValidationError) as raised:
+            save_memory(content=_BODY, type="Insight", path=written)
 
-        _api_save(client, path=written)
-
+        assert str(raised.value) == f"path {written!r} runs through {linked!r}, a symbolic link"
         assert _snapshot(memory_dir, outside) == before
 
     @pytest.mark.parametrize("condition", list(_LINKS)[:3])
-    def test_mcp_returns_an_error_that_names_the_link(
-        self, mcp_via_api, memory_dir, outside, condition
+    def test_mcp_and_cli_refuse_naming_the_link(
+        self, mcp_via_api, cli_via_api, memory_dir, outside, condition
     ):
         written, _linked = _LINKS[condition](memory_dir, outside)
 
@@ -312,10 +284,6 @@ class TestSymbolicLinks:
 
         assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), text
         assert "symbolic link" in text, text
-
-    @pytest.mark.parametrize("condition", list(_LINKS)[:3])
-    def test_cli_exits_non_zero_on_the_4xx(self, cli_via_api, memory_dir, outside, condition):
-        written, _linked = _LINKS[condition](memory_dir, outside)
 
         result = _cli_save("--path", written)
 
@@ -616,19 +584,19 @@ _REFUSED = {
 class TestRefusedPathLeavesTheStoreAsItWas:
 
     @needs_symlinks
-    @pytest.mark.parametrize("condition", list(_REFUSED))
-    def test_nothing_is_written_no_folder_is_made_and_no_commit_is_made(
-        self, client, repo, outside, condition
-    ):
-        written = _REFUSED[condition](repo, outside)
+    def test_nothing_is_written_no_folder_is_made_and_no_commit_is_made(self, client, repo, outside):
+        # One repository for every condition: each is built, refused and checked in turn.
+        # What one condition builds stays (untracked) for the next, and is in its snapshot.
         head = _git(repo, "rev-parse", "HEAD")
-        before = _snapshot(repo, outside)
+        for condition, build in _REFUSED.items():
+            written = build(repo, outside)
+            before = _snapshot(repo, outside)
 
-        res = _api_save(client, path=written)
+            res = _api_save(client, path=written)
 
-        assert 400 <= res.status_code < 500, (condition, res.status_code, res.text)
-        assert _git(repo, "rev-parse", "HEAD") == head
-        assert _snapshot(repo, outside) == before
+            assert 400 <= res.status_code < 500, (condition, res.status_code, res.text)
+            assert _git(repo, "rev-parse", "HEAD") == head, condition
+            assert _snapshot(repo, outside) == before, condition
 
     def test_path_with_slug_is_refused_and_leaves_the_store_as_it_was(self, client, repo, outside):
         head = _git(repo, "rev-parse", "HEAD")
@@ -697,55 +665,36 @@ class TestACaseVariantOfAnExistingName:
     """Names are compared with the names on disk, so a case-sensitive filesystem refuses them too."""
 
     @pytest.mark.parametrize("written", _CASE_VARIANTS)
-    def test_api_refuses_with_a_4xx_that_names_the_case(self, client, memory_dir, written):
-        _store_with_a_decision(client, memory_dir)
-
-        res = _api_save(client, path=written, type="Decision", content="A second body.")
-
-        assert 400 <= res.status_code < 500, (written, res.status_code, res.text)
-        assert "case" in res.text.lower(), res.text
-
-    @pytest.mark.parametrize("written", _CASE_VARIANTS)
-    def test_nothing_is_written_made_or_indexed_and_the_decision_keeps_its_bytes(
-        self, client, memory_dir, written
+    def test_every_surface_refuses_naming_the_case_and_the_decision_keeps_its_bytes(
+        self, client, mcp_via_api, cli_via_api, memory_dir, written
     ):
         _store_with_a_decision(client, memory_dir)
         before = _snapshot(memory_dir)
         indexed = _indexed_files(memory_dir)
 
-        _api_save(client, path=written, type="Decision", content="A second body.")
+        res = _api_save(client, path=written, type="Decision", content="A second body.")
 
+        assert 400 <= res.status_code < 500, (written, res.status_code, res.text)
+        assert "case" in res.text.lower(), res.text
         assert _snapshot(memory_dir) == before
         assert _indexed_files(memory_dir) == indexed == ["decisions/keep.md"]
-
-    @pytest.mark.parametrize("written", _CASE_VARIANTS)
-    def test_core_raises_a_save_validation_error_that_names_the_case(self, client, memory_dir, written):
-        _store_with_a_decision(client, memory_dir)
 
         with pytest.raises(SaveValidationError) as raised:
             save_memory(content=_BODY, type="Decision", path=written)
 
         assert "case" in str(raised.value).lower(), str(raised.value)
 
-    @pytest.mark.parametrize("written", _CASE_VARIANTS)
-    def test_mcp_returns_an_error_that_names_the_case(self, mcp_via_api, client, memory_dir, written):
-        _store_with_a_decision(client, memory_dir)
-
         text = _mcp_save(path=written, type="Decision")
 
         assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), text
         assert "case" in text.lower(), text
-        assert _files(memory_dir) == ["decisions/keep.md"]
-
-    @pytest.mark.parametrize("written", _CASE_VARIANTS)
-    def test_cli_exits_non_zero_and_writes_nothing(self, cli_via_api, client, memory_dir, written):
-        _store_with_a_decision(client, memory_dir)
 
         result = CliRunner().invoke(cli_main, ["save", "--type", "Decision", "--path", written, _BODY])
 
         assert result.exit_code != 0, (written, result.output)
         assert "API returned 400" in result.output
         assert _files(memory_dir) == ["decisions/keep.md"]
+        assert _snapshot(memory_dir) == before
 
     def test_a_deeper_folder_is_compared_too(self, client, memory_dir):
         assert _api_save(client, path="team/designer/role.md").status_code == 200
@@ -796,54 +745,31 @@ _TYPE_CHANGES = {
 class TestATypeChangeOfAnExistingFile:
 
     @pytest.mark.parametrize("change", list(_TYPE_CHANGES))
-    def test_api_refuses_with_a_4xx_that_names_the_type(self, client, memory_dir, change):
-        _store_with_a_decision_and_a_daily_note(client, memory_dir)
-        written, memory_type = _TYPE_CHANGES[change]
-
-        res = _api_save(client, path=written, type=memory_type, content="A second body.")
-
-        assert 400 <= res.status_code < 500, (change, res.status_code, res.text)
-        assert "type" in res.text.lower(), res.text
-
-    @pytest.mark.parametrize("change", list(_TYPE_CHANGES))
-    def test_the_file_keeps_its_bytes_and_the_index_its_rows(self, client, memory_dir, change):
+    def test_every_surface_refuses_naming_the_type_and_the_file_keeps_its_bytes(
+        self, client, mcp_via_api, cli_via_api, memory_dir, change
+    ):
         _store_with_a_decision_and_a_daily_note(client, memory_dir)
         written, memory_type = _TYPE_CHANGES[change]
         before = _snapshot(memory_dir)
         indexed = _indexed_files(memory_dir)
 
-        _api_save(client, path=written, type=memory_type, content="A second body.")
+        res = _api_save(client, path=written, type=memory_type, content="A second body.")
 
+        assert 400 <= res.status_code < 500, (change, res.status_code, res.text)
+        assert "type" in res.text.lower(), res.text
         assert _snapshot(memory_dir) == before
         assert _indexed_files(memory_dir) == indexed
-
-    @pytest.mark.parametrize("change", list(_TYPE_CHANGES))
-    def test_core_raises_a_save_validation_error_that_names_the_type(self, client, memory_dir, change):
-        _store_with_a_decision_and_a_daily_note(client, memory_dir)
-        written, memory_type = _TYPE_CHANGES[change]
 
         with pytest.raises(SaveValidationError) as raised:
             save_memory(content=_BODY, type=memory_type, path=written)
 
         assert "type" in str(raised.value).lower(), str(raised.value)
 
-    @pytest.mark.parametrize("change", list(_TYPE_CHANGES))
-    def test_mcp_returns_an_error_that_names_the_type(self, mcp_via_api, client, memory_dir, change):
-        _store_with_a_decision_and_a_daily_note(client, memory_dir)
-        written, memory_type = _TYPE_CHANGES[change]
-        before = _snapshot(memory_dir)
-
         text = _mcp_save(path=written, type=memory_type)
 
         assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), text
         assert "type" in text.lower(), text
         assert _snapshot(memory_dir) == before
-
-    @pytest.mark.parametrize("change", list(_TYPE_CHANGES))
-    def test_cli_exits_non_zero_and_leaves_the_file_alone(self, cli_via_api, client, memory_dir, change):
-        _store_with_a_decision_and_a_daily_note(client, memory_dir)
-        written, memory_type = _TYPE_CHANGES[change]
-        before = _snapshot(memory_dir)
 
         result = CliRunner().invoke(cli_main, ["save", "--type", memory_type, "--path", written, _BODY])
 
@@ -923,7 +849,7 @@ class TestANameInAnotherUnicodeForm:
     """Refused whichever check sees it: today the ref rule, which holds ASCII letters and digits only."""
 
     @pytest.mark.parametrize("change", list(_OTHER_FORM))
-    def test_api_refuses_with_a_4xx_and_the_file_keeps_its_bytes(self, client, memory_dir, change):
+    def test_api_and_core_refuse_and_the_file_keeps_its_bytes(self, client, memory_dir, change):
         written, _target = _store_with_a_name_in_one_form(memory_dir, change)
         before = _snapshot(memory_dir)
 
@@ -932,12 +858,10 @@ class TestANameInAnotherUnicodeForm:
         assert 400 <= res.status_code < 500, (change, res.status_code, res.text)
         assert _snapshot(memory_dir) == before
 
-    @pytest.mark.parametrize("change", list(_OTHER_FORM))
-    def test_core_raises_a_save_validation_error(self, client, memory_dir, change):
-        written, _target = _store_with_a_name_in_one_form(memory_dir, change)
-
         with pytest.raises(SaveValidationError):
             save_memory(content=_BODY, type="Insight", path=written)
+
+        assert _snapshot(memory_dir) == before
 
 
 # ── 15b · folders that only some surfaces skip are not reserved here ────────
@@ -984,8 +908,8 @@ class TestFoldersTheSharedRuleReserves:
         _use_the_rule(monkeypatch, _the_widened_rule)
 
     @pytest.mark.parametrize("written", _NEWLY_RESERVED)
-    def test_api_refuses_with_a_4xx_that_says_reserved_and_makes_no_folder(
-        self, client, memory_dir, written
+    def test_every_surface_refuses_saying_reserved_and_makes_no_folder(
+        self, client, mcp_via_api, cli_via_api, memory_dir, written
     ):
         res = _api_save(client, path=written)
 
@@ -994,29 +918,23 @@ class TestFoldersTheSharedRuleReserves:
         assert _files(memory_dir) == []
         assert _directories(memory_dir) == []
 
-    @pytest.mark.parametrize("written", _NEWLY_RESERVED)
-    def test_core_raises_a_save_validation_error_that_says_reserved(self, memory_dir, written):
         with pytest.raises(SaveValidationError) as raised:
             save_memory(content=_BODY, type="Insight", path=written)
 
         assert "reserved" in str(raised.value).lower(), str(raised.value)
         assert _directories(memory_dir) == []
 
-    @pytest.mark.parametrize("written", _NEWLY_RESERVED)
-    def test_mcp_returns_an_error_that_says_reserved(self, mcp_via_api, memory_dir, written):
         text = _mcp_save(path=written)
 
         assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), text
         assert "reserved" in text.lower(), text
-        assert _files(memory_dir) == []
 
-    @pytest.mark.parametrize("written", _NEWLY_RESERVED)
-    def test_cli_exits_non_zero_and_writes_nothing(self, cli_via_api, memory_dir, written):
         result = _cli_save("--path", written)
 
         assert result.exit_code != 0, (written, result.output)
         assert "API returned 400" in result.output
         assert _files(memory_dir) == []
+        assert _directories(memory_dir) == []
 
     @pytest.mark.parametrize("written", ["notes/cache/x.md", "inbox/x.md", "processed/x.md", "node_modules.md"])
     def test_a_name_the_rule_does_not_reserve_still_saves(self, client, memory_dir, written):

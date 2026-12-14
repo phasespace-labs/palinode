@@ -910,6 +910,29 @@ describe("buildCoreDigest", () => {
   it("is fail-open when the API is down", async () => {
     expect(await buildCoreDigest(CFG, failingFetch)).toBeNull();
   });
+
+  it("injects the server's rendered text unchanged, every section included", async () => {
+    const text = "## Session context: project/orbit (git; known)\n"
+      + "### Recent snapshots\n- [projects/orbit-snap.md] orbit snapshot\n"
+      + "### Recent decisions\n- [decisions/orbit-retry.md] orbit retry";
+    const fetchFn = stubFetch({
+      "/context/prime": { text, core_memories: [{ file: "a.md", summary: "A" }] },
+    });
+    expect(await buildCoreDigest(CFG, fetchFn, "/tmp/proj", "s1")).toBe(text);
+  });
+
+  it("injects nothing when the server's text is empty", async () => {
+    const fetchFn = stubFetch({ "/context/prime": { text: "", core_memories: [] } });
+    expect(await buildCoreDigest(CFG, fetchFn)).toBeNull();
+  });
+
+  it("sends its client name and its ceiling so the server packs to them", async () => {
+    const calls: Array<{ url: string; body?: unknown }> = [];
+    const fetchFn = stubFetch({ "/context/prime": { text: "" } }, calls);
+    await buildCoreDigest(CFG, fetchFn, "/tmp/proj", "s1", "pi");
+    const prime = calls.find((c) => c.url.includes("/context/prime"));
+    expect(prime?.body).toMatchObject({ client: "pi", max_chars: CFG.coreMaxChars, session_id: "s1" });
+  });
 });
 
 describe("session capture", () => {

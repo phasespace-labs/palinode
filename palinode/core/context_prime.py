@@ -53,6 +53,7 @@ from palinode.core.agent_directed import withhold_agent_directed
 from palinode.core.config import config
 from palinode.core.core_review import latest_lapse_report, latest_report_pointer
 from palinode.core.expiry import core_has_expired
+from palinode.core.framing import MEMORY_IS_DATA
 from palinode.core.layer_logs import is_layer_log
 from palinode.core.project_record import is_record_or_index
 from palinode.core.lifecycle import Eligibility, eligibility, order_key
@@ -603,15 +604,19 @@ def _core_lapsed_lines(digest: dict[str, Any]) -> list[str]:
     return [f"### {CORE_LAPSED_LABEL}", line]
 
 
-def _scaffold_cost(digest: dict[str, Any]) -> tuple[int, int]:
+def _scaffold_cost(digest: dict[str, Any], *, framed: bool = False) -> tuple[int, int]:
     """Chars and estimated tokens the rendering spends outside the rows.
 
     The heading, one ``###`` per section that currently has rows, the blank
-    line and the memory-contract hint. An upper bound — a section whose rows
-    are all omitted loses its heading too — and reserving it is what keeps the
-    cap a cap on the *rendered* payload rather than on the rows alone.
+    line and the memory-contract hint, plus the authority frame when the
+    session-start text is being rendered (*framed*). An upper bound — a
+    section whose rows are all omitted loses its heading too — and reserving
+    it is what keeps the cap a cap on the *rendered* payload rather than on
+    the rows alone.
     """
     scaffold = [_digest_heading(digest)]
+    if framed:
+        scaffold.append(MEMORY_IS_DATA)
     scaffold += [f"### {label}" for key, label, _ in _SECTION_PRIORITIES if digest.get(key)]
     scaffold += _core_review_lines(digest)
     scaffold += _core_lapsed_lines(digest)
@@ -746,8 +751,18 @@ def build_context_digest(
     *,
     now: datetime | None = None,
     resolution: ProjectResolution | None = None,
+    client: str | None = None,
+    max_chars_cap: int | None = None,
+    framed: bool = False,
 ) -> dict[str, Any]:
     """Build the bounded session-start digest for the resolved scope.
+
+    *client* and *max_chars_cap* choose the budget
+    (:func:`palinode.core.packing.budget_from_config`): the client's entry in
+    ``context.injection_by_client``, lowered to the caller's own ceiling.
+    *framed* reserves room for the authority frame that
+    :func:`format_session_start_text` adds, so that text stays inside the
+    budget too.
 
     ``now`` is the lifecycle clock (``expires_at``); ``None`` reads the wall
     clock. Injected so eligibility is testable without touching time.
@@ -902,11 +917,13 @@ def build_context_digest(
     # The count bounds above are the selection; the budget is the ceiling on
     # what the selection renders to. Both apply — the packer takes the already
     # bounded rows as its input rather than truncating a second time.
-    reserved_chars, reserved_tokens = _scaffold_cost(digest)
+    reserved_chars, reserved_tokens = _scaffold_cost(digest, framed=framed)
     return _apply_budget(digest, budget_from_config(
         SURFACE_STARTUP,
         reserved_chars=reserved_chars,
         reserved_tokens=reserved_tokens,
+        client=client,
+        max_chars_cap=max_chars_cap,
     ))
 
 
@@ -949,3 +966,36 @@ def format_context_digest(digest: dict[str, Any]) -> str:
     lines.append("")
     lines.append(digest.get("_palinode_hint", PALINODE_HINT))
     return "\n".join(lines)
+
+
+def _has_content(digest: dict[str, Any]) -> bool:
+    """Whether the digest has anything for a session to read.
+
+    A row in any section, the core review or lapsed line, the contested stub,
+    or rows the budget withheld (the renderer says so). An empty digest
+    renders to nothing at session start: a hook that injects "no memories in
+    scope yet" into every new session spends tokens to say nothing.
+    """
+    if any(digest.get(key) for key, _label, _priority in _SECTION_PRIORITIES):
+        return True
+    if digest.get("core_review") or digest.get("core_lapsed"):
+        return True
+    if digest.get("_contested_partial"):
+        return True
+    return bool((digest.get("_budget") or {}).get("omitted"))
+
+
+def format_session_start_text(digest: dict[str, Any]) -> str:
+    """The text a session-start hook injects, as the server renders it.
+
+    :func:`format_context_digest` with the authority frame
+    (:data:`palinode.core.framing.MEMORY_IS_DATA`) under its heading, or the
+    empty string when the digest holds nothing. Every section the server
+    selected is here (snapshots, core memories, projects, decisions, open
+    action items), packed against the client's budget, so a hook passes it
+    through rather than rebuilding a subset of it.
+    """
+    if not _has_content(digest):
+        return ""
+    heading, _, rest = format_context_digest(digest).partition("\n")
+    return f"{heading}\n{MEMORY_IS_DATA}\n{rest}"

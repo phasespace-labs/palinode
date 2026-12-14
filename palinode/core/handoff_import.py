@@ -43,6 +43,7 @@ from palinode.core import git_tools, scope, store
 from palinode.core.agent_directed import agent_directed_spans
 from palinode.core.claims import ClaimError, normalize_claims
 from palinode.core.config import config
+from palinode.core.credentials import describe_findings, find_credentials
 from palinode.core.envelope import envelope_complaint
 from palinode.core.handoff import (
     FORMAT,
@@ -253,6 +254,11 @@ def plan_import(
         safe, why = store.scan_memory_content("\n".join(text_fields))
         if not safe:
             row.update(action="rejected", reason=f"security scan: {why}")
+            continue
+        labelled = [("body", body)] + [(k, str(meta[k])) for k in ("title", "description") if k in meta]
+        found = [(field, f) for field, text in labelled for f in find_credentials(text)]
+        if found:
+            row.update(action="rejected", reason=f"credential value: {describe_findings(found)}")
             continue
         complaint = envelope_complaint(body, "body")
         if complaint:

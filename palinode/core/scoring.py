@@ -14,6 +14,7 @@ disagree about whether the store had an answer.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -234,6 +235,43 @@ def split_other_projects(
     for row in results:
         (other if row.get("other_project") else own).append(row)
     return own, other
+
+
+_ROW_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def list_row_date(row: Mapping[str, Any]) -> str:
+    """The ``YYYY-MM-DD`` of a listed row's ``last_updated``, or ``""``.
+
+    The day as the record states it, not converted to another zone, so the
+    date a person reads is the one in the file.
+    """
+    match = _ROW_DATE_RE.match(str(row.get("last_updated") or "").strip())
+    return match.group(0) if match else ""
+
+
+#: How many folded section headings a hit's label names before it says "…".
+_MORE_SECTIONS_NAMED = 3
+
+
+def describe_more_sections(result: Mapping[str, Any]) -> str:
+    """``+N more sections: A, B`` for a hit other sections of its file were folded into.
+
+    A result list carries one hit per file (``ranker.fold_sections``); the
+    file's other matching sections ride on that hit as ``more_sections`` and
+    ``more_section_headings``. This says so, so the reader knows the file
+    holds more than the excerpt shows. Empty when nothing was folded.
+    """
+    count = result.get("more_sections")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        return ""
+    label = f"+{count} more section{'' if count == 1 else 's'}"
+    headings = result.get("more_section_headings")
+    if isinstance(headings, list):
+        named = [str(h) for h in headings[:_MORE_SECTIONS_NAMED] if str(h).strip()]
+        if named:
+            label += ": " + ", ".join(named) + (", …" if count > len(named) else "")
+    return label
 
 
 def describe_undated_withheld(withheld: int | None) -> str:

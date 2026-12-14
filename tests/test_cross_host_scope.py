@@ -45,25 +45,37 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
 
 
-@pytest.fixture
-def server_in_its_own_repo(tmp_path, monkeypatch):
-    """The server process's directory: a git checkout that is no client's project."""
-    repo = tmp_path / "srv" / SERVER_REPO
-    repo.mkdir(parents=True)
-    _git(repo, "init", "-q")
-    _git(repo, "remote", "add", "origin", f"git@example.com:team/{SERVER_REPO}.git")
+def _stand_server_in(repo: Path, monkeypatch) -> None:
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CWD", str(repo))
     monkeypatch.delenv("PALINODE_PROJECT", raising=False)
     monkeypatch.setattr(config.context, "enabled", True)
     monkeypatch.setattr(config.context, "auto_detect", True)
     monkeypatch.setattr(config.context, "project_map", {})
+
+
+@pytest.fixture(scope="module")
+def _server_repo(tmp_path_factory):
+    """The server's checkout, built once: no test writes to it."""
+    repo = tmp_path_factory.mktemp("srv") / SERVER_REPO
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "remote", "add", "origin", f"git@example.com:team/{SERVER_REPO}.git")
     # Precondition: the server's own directory WOULD resolve to its checkout if
     # anything consulted it. That is the failure being guarded against.
     from palinode.core.context_prime import resolve_context
 
-    assert resolve_context(cwd=str(repo)).project == f"project/{SERVER_REPO}"
+    with pytest.MonkeyPatch.context() as mp:
+        _stand_server_in(repo, mp)
+        assert resolve_context(cwd=str(repo)).project == f"project/{SERVER_REPO}"
     return repo
+
+
+@pytest.fixture
+def server_in_its_own_repo(_server_repo, monkeypatch):
+    """The server process's directory: a git checkout that is no client's project."""
+    _stand_server_in(_server_repo, monkeypatch)
+    return _server_repo
 
 
 @pytest.fixture
@@ -372,4 +384,7 @@ def test_session_start_hook_primes_the_client_scope(tmp_path, env, expected):
     sent = _run_hook(SESSION_START_HOOK_SCRIPT, tmp_path,
                      {"session_id": "s1", "cwd": cwd, "source": "startup"}, env)
     (prime,) = _bodies(sent, "/context/prime")
-    assert prime == {"cwd": cwd, "session_id": "s1", **expected}
+    # The client name and character ceiling budget the server's rendered text;
+    # the scope is the cwd and, when pinned, the project.
+    assert prime == {"cwd": cwd, "session_id": "s1", "client": "claude-code",
+                     "max_chars": 4000, **expected}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# palinode-hook-version: 0.24.0
+# palinode-hook-version: 0.28.0
 # palinode-user-prompt-submit.sh — per-turn implicit recall.
 #
 # Fires on every UserPromptSubmit, BEFORE the model sees the prompt. Two
@@ -18,6 +18,10 @@
 #      replaced or contradicted by a record nobody checked. Deliberately
 #      conservative defaults: this runs every prompt, and injected bytes live
 #      in the conversation for the rest of the session.
+#      The request says `prompt: true`, so the server renders the bundle
+#      compactly: the standing answers with their qualifiers, contested
+#      discoveries and unlinked records of this session's own project, without
+#      other unlinked records or diagnostics.
 #      A confident bundle whose only news is other-project withholding is
 #      delivered once per session_id, then suppressed. Content-bearing bundles
 #      retain the withheld line every time; explicit recall is unchanged.
@@ -66,7 +70,7 @@
 #                                      tier; see SearchConfig's measured table)
 #   PALINODE_HOOK_RECALL_TRIGGERS      1/0 — trigger channel on/off (default 1)
 #   PALINODE_HOOK_RECALL_MIN_CHARS     skip prompts shorter than this (default 12)
-#   PALINODE_HOOK_RECALL_MAX_CHARS     total injection ceiling (default 3000)
+#   PALINODE_HOOK_RECALL_MAX_CHARS     total injection ceiling (default 1800)
 #   PALINODE_HOOK_RECALL_TIMEOUT       per-curl max seconds (default 4)
 #   PALINODE_HOOK_RESOLVE              1/0 — bounded resolution on/off (default 1;
 #                                      0 = the pre-resolution search channel, no marker)
@@ -109,7 +113,7 @@ MAX_RESULTS="${PALINODE_HOOK_RECALL_MAX_RESULTS:-3}"
 THRESHOLD="${PALINODE_HOOK_RECALL_THRESHOLD:-0.5}"
 TRIGGERS_ON="${PALINODE_HOOK_RECALL_TRIGGERS:-1}"
 MIN_CHARS="${PALINODE_HOOK_RECALL_MIN_CHARS:-12}"
-MAX_CHARS="${PALINODE_HOOK_RECALL_MAX_CHARS:-3000}"
+MAX_CHARS="${PALINODE_HOOK_RECALL_MAX_CHARS:-1800}"
 RESOLVE_ON="${PALINODE_HOOK_RESOLVE:-1}"
 API_AUTHORITY="${PALINODE_API#*://}"
 API_AUTHORITY="${API_AUTHORITY%%/*}"
@@ -130,7 +134,7 @@ TRIGGER_READ_CHARS=1200
 TRIGGER_MAX_FIRED=2
 # What the turn says when resolution missed its deadline. Kept identical to
 # the plugin core's RESOLUTION_DEADLINE_MARKER — one wording, every harness.
-RESOLUTION_DEADLINE_MARKER="_resolution unavailable (deadline) — the memories below are unresolved search hits: a replacement or an open conflict may exist that was not checked. Call palinode_resolve before relying on one._"
+RESOLUTION_DEADLINE_MARKER="_resolution unavailable (deadline) — the memories below are unresolved search hits: a replacement or an open conflict may exist that was not checked. Call palinode_search with resolve=linked before relying on one._"
 
 # Optional bearer auth (PALINODE_API_TOKEN) — same idiom as the session
 # hooks; ${AUTH[@]+…} is the bash-3.2-safe empty-array expansion.

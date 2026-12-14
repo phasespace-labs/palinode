@@ -45,13 +45,15 @@ tests marked `slow`, and on macOS run only tests marked `platform_sensitive`
 unit suite serially on all three lanes. To reproduce a PR lane locally:
 
 ```bash
-python -m pytest tests/ -n auto -m "not slow and not serial" --ignore=tests/integration --ignore=tests/live
+python -m pytest tests/ -n auto --dist=loadscope -m "not slow and not serial" --ignore=tests/integration --ignore=tests/live
 python -m pytest tests/ -m "not slow and serial" --ignore=tests/integration --ignore=tests/live
 ```
 
 On macOS, prefix both marker expressions with `platform_sensitive and`. Tests
 marked `serial` share a system-wide resource (the real filesystem-event daemon)
-and run in their own non-parallel pass.
+and run in their own non-parallel pass. `--dist=loadscope` gives each worker
+whole modules, so a module-scoped fixture is built once rather than once per
+worker.
 
 Open the first failed step and assertion. A Python installation or SQLite
 extension-loading failure is a runner/setup problem. A watcher coalescing

@@ -66,10 +66,10 @@ def _fake_embed(text: str) -> list[float]:
 _MODES = ["hybrid", "vector", "lexical"]
 
 
-def _started(mode, tmp_path, monkeypatch):
-    """A client, and the request fields that select the retrieval mode."""
-    monkeypatch.setattr(config, "memory_dir", str(tmp_path))
-    monkeypatch.setattr(config, "db_path", str(tmp_path / ".palinode.db"))
+def _configure(mode, root, monkeypatch) -> dict:
+    """Point the config at the store in *root* for *mode*; the request fields for it."""
+    monkeypatch.setattr(config, "memory_dir", str(root))
+    monkeypatch.setattr(config, "db_path", str(root / ".palinode.db"))
     monkeypatch.setattr(config.git, "auto_commit", False)
     if mode == "lexical":
         monkeypatch.setattr(config.search, "retrieval_mode", "lexical")
@@ -77,11 +77,15 @@ def _started(mode, tmp_path, monkeypatch):
         monkeypatch.setattr(embedder, "embed", no_model)
         monkeypatch.setattr(embedder, "embed_many", no_model)
         monkeypatch.setattr(reconcile, "get_ollama_client", no_model)
-        fields: dict = {}
-    else:
-        monkeypatch.setattr(config.search, "retrieval_mode", "hybrid")
-        monkeypatch.setattr(embedder, "embed", MagicMock(side_effect=_fake_embed))
-        fields = {"hybrid": False} if mode == "vector" else {}
+        return {}
+    monkeypatch.setattr(config.search, "retrieval_mode", "hybrid")
+    monkeypatch.setattr(embedder, "embed", MagicMock(side_effect=_fake_embed))
+    return {"hybrid": False} if mode == "vector" else {}
+
+
+def _started(mode, tmp_path, monkeypatch):
+    """A client, and the request fields that select the retrieval mode."""
+    fields = _configure(mode, tmp_path, monkeypatch)
     store.init_db()
     server._rate_counters.clear()
     with TestClient(server.app, raise_server_exceptions=False) as client:
@@ -104,6 +108,25 @@ def lexical_engine(tmp_path, monkeypatch):
 @pytest.fixture(params=["hybrid", "vector"])
 def semantic_engine(request, tmp_path, monkeypatch):
     yield from _started(request.param, tmp_path, monkeypatch)
+
+
+# Tests that only read a seeded store share it across the module, one store per
+# mode. Only membership is asserted on them: a ranked search records recalls,
+# which may reorder later answers but never changes which records match: the
+# records of a shared store score alike on both arms, and the floors read the
+# raw scores. A test whose answer depends on rank keeps a store of its own.
+
+def _seeded(mode: str, root: Path, seed) -> dict:
+    """Seed a store for *mode* under *root*; what *seed* returns."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        fields = _configure(mode, root, monkeypatch)
+        store.init_db()
+        with TestClient(server.app, raise_server_exceptions=False) as client:
+            client.mode = mode
+            client.fields = fields
+            seeded = seed(client)
+        server._rate_counters.clear()
+    return seeded
 
 
 def _save(client, slug: str, content: str, **kwargs) -> str:
@@ -150,8 +173,7 @@ def _list(client, entry: str) -> list[str]:
     return [row["file"] for row in response.json()]
 
 
-@pytest.fixture()
-def one_open_behind_twelve(engine) -> dict:
+def _seed_one_open_behind_twelve(engine) -> dict:
     """The open record is saved first (so it is the oldest) and ranks last."""
     paths = {"open": _save(engine, "open-1", _open_text(1), metadata={"status": "open"})}
     paths["resolved"] = [
@@ -159,6 +181,12 @@ def one_open_behind_twelve(engine) -> dict:
         for n in range(1, 13)
     ]
     return paths
+
+
+@pytest.fixture()
+def one_open_behind_twelve(engine) -> dict:
+    """A store of its own: the tests on it assert how it ranks."""
+    return _seed_one_open_behind_twelve(engine)
 
 
 # ── the ranking premise ─────────────────────────────────────────────────────
@@ -223,6 +251,12 @@ def test_where_still_narrows_when_every_record_matches(engine):
 
 
 # ── 3. the recency listing ──────────────────────────────────────────────────
+#
+# An empty query never embeds and never ranks: ``_recent`` is the same code in
+# every retrieval mode, so a test of it alone runs in one mode.
+
+_lexical_only = pytest.mark.parametrize("engine", ["lexical"], indirect=True)
+
 
 @pytest.fixture()
 def recent_open_behind_twelve(engine) -> dict:
@@ -235,6 +269,7 @@ def recent_open_behind_twelve(engine) -> dict:
     return {"opens": opens}
 
 
+@_lexical_only
 def test_the_recency_premise_the_newest_records_are_resolved(
     engine, recent_open_behind_twelve
 ):
@@ -245,6 +280,7 @@ def test_the_recency_premise_the_newest_records_are_resolved(
     assert found[0] not in recent_open_behind_twelve["opens"]
 
 
+@_lexical_only
 def test_an_empty_query_with_where_returns_the_newest_matching_records(
     engine, recent_open_behind_twelve
 ):
@@ -276,8 +312,10 @@ def _lower_the_bound_variable_limit(monkeypatch) -> None:
     monkeypatch.setattr(store, "get_db", get_db_with_a_low_limit)
 
 
+@_lexical_only
 def test_the_lowered_variable_limit_is_in_force(engine, monkeypatch):
-    """Guards the next tests against a limit that silently stopped applying."""
+    """Guards the next tests against a limit that silently stopped applying. The
+    limit is set on the connection, which no retrieval mode touches."""
     _lower_the_bound_variable_limit(monkeypatch)
     db = store.get_db()
     try:
@@ -305,6 +343,7 @@ def test_a_match_set_larger_than_the_variable_limit_is_returned(engine, monkeypa
     assert sorted(found) == sorted(matching)
 
 
+@_lexical_only
 def test_the_recency_listing_survives_a_match_set_larger_than_the_variable_limit(
     engine, monkeypatch
 ):
@@ -323,9 +362,22 @@ def test_the_recency_listing_survives_a_match_set_larger_than_the_variable_limit
 
 # ── 5. an empty match set answers at once ───────────────────────────────────
 
+@pytest.fixture(scope="module", params=_MODES)
+def quiet_store(request, tmp_path_factory) -> tuple[str, Path, dict]:
+    """``one_open_behind_twelve``, shared by the tests that assert only what an
+    empty match set reads, never a rank."""
+    root = tmp_path_factory.mktemp(f"quiet-{request.param}")
+    return request.param, root, _seeded(request.param, root, _seed_one_open_behind_twelve)
+
+
 @pytest.fixture()
-def spies(engine, one_open_behind_twelve, monkeypatch):
-    """Counters for the query embedding and the keyword query, started after seeding."""
+def quiet_engine(quiet_store, monkeypatch):
+    mode, root, _ = quiet_store
+    yield from _started(mode, root, monkeypatch)
+
+
+def _count_embedding_and_keyword_queries(monkeypatch) -> dict:
+    """Counters for the query embedding and the keyword query, from now on."""
     embed_calls = Mock()
     real_embed = embedder.embed
     keyword_calls = Mock()
@@ -344,12 +396,18 @@ def spies(engine, one_open_behind_twelve, monkeypatch):
     return {"embed": embed_calls, "keyword": keyword_calls}
 
 
+@pytest.fixture()
+def spies(quiet_engine, monkeypatch) -> dict:
+    """The counters above, on the shared seeded store."""
+    return _count_embedding_and_keyword_queries(monkeypatch)
+
+
 def test_a_where_that_matches_nothing_answers_without_embedding_or_a_keyword_query(
-    engine, spies
+    quiet_engine, spies
 ):
     """The query is neither embedded nor run as a keyword query once the empty
     result is known, in hybrid, vector and lexical retrieval alike."""
-    found = _search(engine, limit=5, where=["status=nonexistent"])
+    found = _search(quiet_engine, limit=5, where=["status=nonexistent"])
 
     assert found == []
     spies["embed"].assert_not_called()
@@ -357,14 +415,14 @@ def test_a_where_that_matches_nothing_answers_without_embedding_or_a_keyword_que
 
 
 def test_an_empty_query_where_that_matches_nothing_answers_with_no_results(
-    engine, spies
+    quiet_engine, spies
 ):
     """The recency listing answers an empty match set with no results."""
-    assert _search(engine, query="", limit=5, where=["status=nonexistent"]) == []
+    assert _search(quiet_engine, query="", limit=5, where=["status=nonexistent"]) == []
 
 
 @pytest.fixture()
-def retrievals(engine, one_open_behind_twelve, monkeypatch):
+def retrievals(quiet_engine, monkeypatch):
     """Counters for the vector query and the recency read, started after seeding."""
     vector_calls = Mock()
     recency_calls = Mock()
@@ -384,35 +442,35 @@ def retrievals(engine, one_open_behind_twelve, monkeypatch):
     return {"vector": vector_calls, "recency": recency_calls}
 
 
-def test_a_where_that_matches_nothing_runs_no_vector_query(engine, retrievals):
+def test_a_where_that_matches_nothing_runs_no_vector_query(quiet_engine, retrievals):
     """In hybrid and vector retrieval ``store.search`` must not run over the whole
     index, or over an empty id list, before the empty result is known; lexical
     retrieval never runs it. The answer comes at once."""
-    found = _search(engine, limit=5, where=["status=nonexistent"])
+    found = _search(quiet_engine, limit=5, where=["status=nonexistent"])
 
     assert found == []
     retrievals["vector"].assert_not_called()
 
 
 def test_an_empty_query_where_that_matches_nothing_reads_no_recency_list(
-    engine, retrievals
+    quiet_engine, retrievals
 ):
     """``store.list_recent`` must not run and have its rows filtered afterwards."""
-    found = _search(engine, query="", limit=5, where=["status=nonexistent"])
+    found = _search(quiet_engine, query="", limit=5, where=["status=nonexistent"])
 
     assert found == []
     retrievals["recency"].assert_not_called()
     retrievals["vector"].assert_not_called()
 
 
-def test_a_where_that_matches_something_still_reads_what_it_needs(engine, retrievals):
+def test_a_where_that_matches_something_still_reads_what_it_needs(quiet_engine, retrievals):
     """Guards the two spies above against being tests of a counter that never
     counts. The results are not asserted; the tests above pin them."""
-    _search(engine, limit=5, where=["status=open"])
-    _search(engine, query="", limit=5, where=["status=open"])
+    _search(quiet_engine, limit=5, where=["status=open"])
+    _search(quiet_engine, query="", limit=5, where=["status=open"])
 
     assert retrievals["recency"].called
-    if engine.mode != "lexical":
+    if quiet_engine.mode != "lexical":
         assert retrievals["vector"].called
 
 
@@ -497,8 +555,7 @@ def test_an_other_project_match_is_searched_when_other_projects_are_asked_for(
 _OLD = "2025-08-01T00:00:00+00:00"
 
 
-@pytest.fixture()
-def streams(engine) -> dict:
+def _seed_streams(engine) -> dict:
     """Every record matches ``stream=alpha``; each one differs in a single way."""
     def save(slug: str, text: str = None, **kwargs) -> str:
         metadata = {"stream": "alpha", **kwargs.pop("metadata", {})}
@@ -520,14 +577,31 @@ def streams(engine) -> dict:
     return paths
 
 
+@pytest.fixture(scope="module", params=_MODES)
+def streams_store(request, tmp_path_factory) -> tuple[str, Path, dict]:
+    root = tmp_path_factory.mktemp(f"streams-{request.param}")
+    return request.param, root, _seeded(request.param, root, _seed_streams)
+
+
+@pytest.fixture()
+def streams_engine(streams_store, monkeypatch):
+    mode, root, _ = streams_store
+    yield from _started(mode, root, monkeypatch)
+
+
+@pytest.fixture()
+def streams(streams_store) -> dict:
+    return streams_store[2]
+
+
 def _alpha(engine, **body) -> set[str]:
     return set(_search(engine, where=["stream=alpha"], limit=20, **body))
 
 
-def test_the_status_kind_and_visibility_exclusions_still_apply(engine, streams):
+def test_the_status_kind_and_visibility_exclusions_still_apply(streams_engine, streams):
     """A restriction to the matching ids must not bypass the
     exclusions the search applies to every candidate."""
-    found = _alpha(engine)
+    found = _alpha(streams_engine)
 
     assert streams["archived"] not in found
     assert streams["telemetry"] not in found
@@ -536,55 +610,55 @@ def test_the_status_kind_and_visibility_exclusions_still_apply(engine, streams):
     assert {streams["insight"], streams["decision"], streams["old"], streams["low"]} <= found
 
 
-def test_a_record_of_another_project_is_left_out_of_a_scoped_search(engine, streams):
-    scoped = _alpha(engine, context=["project/alpha"])
-    unscoped = _alpha(engine)
+def test_a_record_of_another_project_is_left_out_of_a_scoped_search(streams_engine, streams):
+    scoped = _alpha(streams_engine, context=["project/alpha"])
+    unscoped = _alpha(streams_engine)
 
     assert streams["other_project"] not in scoped
     assert streams["other_project"] in unscoped
 
 
-def test_types_narrows_the_matching_set(engine, streams):
-    found = _alpha(engine, types=["Decision"])
+def test_types_narrows_the_matching_set(streams_engine, streams):
+    found = _alpha(streams_engine, types=["Decision"])
 
     assert found == {streams["decision"]}
 
 
-def test_type_deny_narrows_the_matching_set(engine, streams):
-    found = _alpha(engine, type_deny=["Decision"])
+def test_type_deny_narrows_the_matching_set(streams_engine, streams):
+    found = _alpha(streams_engine, type_deny=["Decision"])
 
     assert streams["decision"] not in found
     assert streams["insight"] in found
 
 
-def test_category_narrows_the_matching_set(engine, streams):
-    found = _alpha(engine, category="decisions")
+def test_category_narrows_the_matching_set(streams_engine, streams):
+    found = _alpha(streams_engine, category="decisions")
 
     assert found == {streams["decision"]}
 
 
-def test_date_after_leaves_out_an_older_matching_record(engine, streams):
-    found = _alpha(engine, date_after="2026-01-01T00:00:00+00:00")
+def test_date_after_leaves_out_an_older_matching_record(streams_engine, streams):
+    found = _alpha(streams_engine, date_after="2026-01-01T00:00:00+00:00")
 
     assert streams["old"] not in found
     assert streams["insight"] in found
 
 
-def test_date_before_leaves_out_a_newer_matching_record(engine, streams):
-    found = _alpha(engine, date_before="2025-12-31T00:00:00+00:00")
+def test_date_before_leaves_out_a_newer_matching_record(streams_engine, streams):
+    found = _alpha(streams_engine, date_before="2025-12-31T00:00:00+00:00")
 
     assert found == {streams["old"]}
 
 
-def test_since_days_leaves_out_an_older_matching_record(engine, streams):
-    found = _alpha(engine, since_days=30)
+def test_since_days_leaves_out_an_older_matching_record(streams_engine, streams):
+    found = _alpha(streams_engine, since_days=30)
 
     assert streams["old"] not in found
     assert streams["insight"] in found
 
 
-def test_min_priority_leaves_out_a_lower_priority_matching_record(engine, streams):
-    found = _alpha(engine, min_priority=3)
+def test_min_priority_leaves_out_a_lower_priority_matching_record(streams_engine, streams):
+    found = _alpha(streams_engine, min_priority=3)
 
     assert streams["low"] not in found
     assert streams["insight"] in found
@@ -604,8 +678,7 @@ def _write(memory_dir: Path, slug: str, front_matter: str) -> str:
     return f"insights/{slug}.md"
 
 
-@pytest.fixture()
-def typed_values(engine) -> dict:
+def _seed_typed_values(engine) -> dict:
     memory_dir = Path(config.memory_dir)
     return {
         "stamped": _write(
@@ -618,6 +691,23 @@ def typed_values(engine) -> dict:
         ),
         "bare": _write(memory_dir, "bare", ""),
     }
+
+
+@pytest.fixture(scope="module", params=_MODES)
+def typed_store(request, tmp_path_factory) -> tuple[str, Path, dict]:
+    root = tmp_path_factory.mktemp(f"typed-{request.param}")
+    return request.param, root, _seeded(request.param, root, _seed_typed_values)
+
+
+@pytest.fixture()
+def typed_engine(typed_store, monkeypatch):
+    mode, root, _ = typed_store
+    yield from _started(mode, root, monkeypatch)
+
+
+@pytest.fixture()
+def typed_values(typed_store) -> dict:
+    return typed_store[2]
 
 
 @pytest.mark.parametrize(
@@ -635,13 +725,13 @@ def typed_values(engine) -> dict:
     ],
 )
 def test_search_returns_the_records_list_returns_for_the_same_entry(
-    engine, typed_values, entry
+    typed_engine, typed_values, entry
 ):
     """Kills a matcher restated in SQL: ``json_extract`` reads
     a boolean as 1, a timestamp by its text, and cannot see inside a list."""
-    listed = _list(engine, entry)
+    listed = _list(typed_engine, entry)
 
-    assert sorted(_search(engine, limit=10, where=[entry])) == sorted(listed)
+    assert sorted(_search(typed_engine, limit=10, where=[entry])) == sorted(listed)
     assert listed or entry == "tags=delta"
 
 
@@ -1059,6 +1149,7 @@ def test_every_section_of_a_matching_file_matches(engine):
     assert set(found) == {path}
 
 
+@_lexical_only
 def test_the_recency_listing_returns_a_file_with_every_section_matching(engine):
     """The file appears for each of its chunks, as it does without ``where``, and
     the file of the rejected record does not."""
@@ -1102,14 +1193,18 @@ def two_statuses(engine) -> dict:
 
 
 @pytest.mark.parametrize("query", [_KEYWORD, ""], ids=["ranked", "recency"])
-def test_conflicting_entries_select_nothing_and_run_no_query(engine, two_statuses, spies, query):
+def test_conflicting_entries_select_nothing_and_run_no_query(
+    engine, two_statuses, monkeypatch, query
+):
     """Every entry must hold, and no record has two statuses: the answer is empty
     at once, as for an entry that matches nothing."""
+    calls = _count_embedding_and_keyword_queries(monkeypatch)
+
     found = _search(engine, query=query, limit=5, where=["status=open", "status=resolved"])
 
     assert found == []
-    spies["embed"].assert_not_called()
-    spies["keyword"].assert_not_called()
+    calls["embed"].assert_not_called()
+    calls["keyword"].assert_not_called()
 
 
 @pytest.mark.parametrize("query", [_KEYWORD, ""], ids=["ranked", "recency"])

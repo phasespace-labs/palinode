@@ -5,7 +5,7 @@ from palinode.cli._format import print_result, console, OutputFormat, get_defaul
 from palinode.cli._options import validate_where
 from palinode.core.operations import CATEGORIES, MEMORY_TYPES, RESOLVE_MODES, TIERS
 from palinode.core.operations import SEARCH as SEARCH_SPEC
-from palinode.core.scoring import describe_match
+from palinode.core.scoring import describe_match, describe_more_sections
 
 #: How one evidence record reads, by (relation, direction) — same wording as
 #: the MCP renderer, per-surface formatting (ADR-010).
@@ -127,6 +127,7 @@ def _status_labels(res: dict) -> str:
     ``span_integrity`` is whether the record's cited quotes are still in their
     sources. ``currency`` is whether the assertion is still in force; only the
     states a reader must not miss (``retired``, ``contested``) are labelled.
+    A hit other sections of its file were folded into says how many.
     Same vocabulary as the MCP renderer, per-surface formatting (ADR-010).
     """
     bits: list[str] = []
@@ -146,6 +147,9 @@ def _status_labels(res: dict) -> str:
         bits.append("[red]" + escape(f"[⚠ retired{': ' + reason if reason else ''}]") + "[/red]")
     elif currency == "contested":
         bits.append("[yellow]" + escape("[⚠ contested]") + "[/yellow]")
+    more = describe_more_sections(res)
+    if more:
+        bits.append("[dim]" + escape(f"[{more}]") + "[/dim]")
     return " ".join(bits)
 
 

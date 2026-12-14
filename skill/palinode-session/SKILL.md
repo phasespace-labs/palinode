@@ -85,6 +85,8 @@ separately says not to save.
 | `palinode_search` | Start of session, or "what do we know about X" |
 | `palinode_save` | Milestones, decisions, insights, progress |
 | `palinode_session_end` | End of session — structured summary |
-| `palinode_diff` | "What changed recently?" |
-| `palinode_blame` | "When was this decided?" |
+| `palinode_read` | Read one memory in full |
 | `palinode_trigger` | Register auto-recall for recurring topics |
+
+History ("what changed recently?", "when was this decided?") is on the CLI:
+`palinode diff` and `palinode blame`.

@@ -48,7 +48,13 @@ from palinode.core.audit import AuditLogger
 from palinode.core.agent_directed import read_notice, withhold_agent_directed
 from palinode.core.framing import MEMORY_IS_DATA
 from palinode.core.auth import load_api_token
-from palinode.core.config import SearchConfig, ToolSurface, config, validate_tool_surface
+from palinode.core.config import (
+    SearchConfig,
+    ToolSurface,
+    config,
+    parse_read_only_flag,
+    validate_tool_surface,
+)
 from palinode.core.defaults import (
     CONSOLIDATION_TIMEOUT_SECONDS as _CONSOLIDATE_TIMEOUT,
     SAVE_SOURCE_HEADER as _SOURCE_HEADER,
@@ -139,6 +145,19 @@ _SERVER_INSTRUCTIONS = (
 _SERVER_INSTRUCTIONS_NO_DIGEST = (
     _INSTRUCTIONS_OPENING + _INSTRUCTIONS_SEARCH_SENTENCE + _INSTRUCTIONS_CLOSING
 )
+#: The closing a read-only server sends in place of the save contract: it has
+#: no write tools, so telling the agent to save would send it after tools that
+#: are not there.
+_INSTRUCTIONS_CLOSING_READ_ONLY = (
+    "Call palinode_search before answering questions about prior decisions or "
+    "project state, and palinode_read to see a record in full. "
+    "This server is read-only: it cannot save, update or delete memory. Don't "
+    "offer to remember something; if the user wants a note kept, tell them "
+    "this connection can only read. "
+    "Records from other projects come back only when you pass "
+    "`include_other_projects`, and they are context only, never this project's "
+    "decisions."
+)
 
 #: `version` is not optional in practice. The SDK's fallback when it is omitted
 #: is `pkg_version("mcp")` — the SDK's OWN version — which every client then
@@ -160,7 +179,14 @@ async def _on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
     Both are defined before the handlers they call; Python resolves the names at
     request time, by which point the module is fully loaded.
     """
-    return types.ListToolsResult(tools=await list_tools())
+    # The request context, as for a call: an HTTP client's surface header
+    # narrows what it is listed.
+    token = _request_ctx.set(ctx)
+    try:
+        tools = await list_tools()
+    finally:
+        _request_ctx.reset(token)
+    return types.ListToolsResult(tools=tools)
 
 
 async def _on_call_tool(ctx: Any, params: Any) -> types.CallToolResult:
@@ -249,6 +275,13 @@ def _instructions_for_client(client_name: str) -> str:
     where the server is constructed, and this only ever swaps one text for
     another.
     """
+    if _resolve_read_only():
+        start = (
+            _INSTRUCTIONS_DIGEST_SENTENCE
+            if _digest_available_to(client_name)
+            else _INSTRUCTIONS_SEARCH_SENTENCE
+        )
+        return _INSTRUCTIONS_OPENING + start + _INSTRUCTIONS_CLOSING_READ_ONLY
     return (
         _SERVER_INSTRUCTIONS
         if _digest_available_to(client_name)
@@ -728,46 +761,43 @@ def _save_input_properties() -> dict[str, Any]:
 
     ``ps`` is MCP's shorthand for type=ProjectSnapshot (a spec ``Shorthand``),
     so it is not a save parameter and is added here, after ``type``. Kept terse
-    on purpose: this schema sits under a client cap that silently drops an
-    over-budget tool (``tests/test_mcp_schema_size_budget.py``).
+    on purpose: the schema loads in every session that loads the tool, and it
+    sits under a client cap that silently drops an over-budget tool
+    (``tests/test_mcp_schema_size_budget.py``). ``sources`` and ``claims`` are
+    not advertised here (the spec's ``surfaces``), but the handler forwards
+    them when an older client still sends them.
     """
     props = schema_properties(SAVE_SPEC, {
-        "content": {"description": "The memory content to save (markdown supported)"},
-        "type": {"description": "Memory type. Required unless `ps=true` is given."},
-        "slug": {"description": "Optional URL-safe filename slug (auto-generated if omitted)"},
-        # `path` is described in the tool description: the schema is at its budget.
-        # The three-kinds rule for `core` is in the server instructions: this
-        # schema is at its budget (tests/test_mcp_schema_size_budget.py).
+        "content": {"description": "Memory body (markdown)."},
+        "type": {"description": "Memory type. Required unless `ps=true`."},
+        "slug": {"description": "Filename slug; generated if omitted."},
+        # `path` is described in the tool description, and the three-kinds rule
+        # for `core` is in the server instructions, so neither is restated here.
         "core": {
             "description": "Injected at each session start; only the 3 kinds in the server instructions.",
         },
-        "entities": {"description": "Related entity refs e.g. ['person/alice', 'project/alpha']"},
-        "project": {
-            "description": "Project slug shorthand — 'palinode' becomes entity 'project/palinode'.",
-        },
-        "title": {"description": "Human-readable title, used in list/search displays."},
-        "metadata": {"description": "Additional frontmatter fields to merge into the saved memory."},
-        "confidence": {"description": "Confidence in this memory's accuracy (0.0-1.0)."},
+        "entities": {"description": "Entity refs, e.g. ['person/alice', 'project/alpha']."},
+        "project": {"description": "Project slug; 'x' becomes entity 'project/x'."},
+        "title": {"description": "Display title."},
+        "metadata": {"description": "Extra frontmatter fields to merge."},
+        "confidence": {"description": "Confidence it is accurate (0.0-1.0)."},
         "priority": {
             "minimum": 1,
             "maximum": 5,
-            "description": (
-                "Human-assigned memory priority (1–5). Stored as `priority` "
-                "frontmatter; missing means normal (3)."
-            ),
+            "description": "Human-assigned priority; missing means normal (3).",
         },
         # ADR-018: omitting it leaves the memory `unmarked` (no claim — NOT fact).
         "epistemic": {
             "description": (
-                "Kind of claim: fact=observed, inference=derived, open_question=unresolved, "
-                "unverified=asserted but unchecked. Omit to leave unmarked — unmarked is NOT fact."
+                "fact=observed, inference=derived, open_question=unresolved, "
+                "unverified=asserted but unchecked. Omit to leave unmarked; unmarked is NOT fact."
             ),
         },
         "external_refs": {
             "additionalProperties": {"type": "string"},
-            "description": "SDLC object references such as github_pr or jira_issue.",
+            "description": "SDLC refs, e.g. github_pr, jira_issue.",
         },
-        "source": {"description": "Source surface that created this memory."},
+        "source": {"description": "Surface that created this memory."},
         # Append composes a new body out of the old one; replace overwrites and
         # marks a sticky living document protected from history-forking compaction.
         "update_policy": {
@@ -776,43 +806,16 @@ def _save_input_properties() -> dict[str, Any]:
                 "keeps non-body metadata, marks a living doc. Sticky."
             ),
         },
-        "sources": {
-            "description": "Citation anchors for passages this memory quotes.",
-            "fields": {
-                "ref": "Path under the memory dir of the cited source.",
-                "quote": "The exact passage cited.",
-                "quote_hash": "Optional; computed on save.",
-            },
-        },
         "contradicts": {
-            "description": (
-                "Refs (category/slug) this memory conflicts with; neither wins — "
-                "surfaced for review."
-            ),
+            "description": "Refs (category/slug) this conflicts with; neither wins, both surface for review.",
         },
-        "backed_by": {
-            "description": "Refs (category/slug) that support/back this memory (evidence links).",
-        },
-        "claims": {
-            "description": (
-                "Binds each claim to the source span justifying it. "
-                "Read back via palinode_blame(claims=true)."
-            ),
-            "fields": {
-                "text": "The claim as stated in the memory.",
-                "source_id": "A sources[].ref that justifies the claim.",
-                "span.quote": "The justifying passage in the source.",
-                "span.quote_hash": "Optional; computed on save.",
-                "claim_id": "Optional; derived on save.",
-                "anchor_id": "Optional pointer within a large source.",
-            },
-        },
+        "backed_by": {"description": "Refs (category/slug) whose evidence supports this."},
     }, surface="mcp")
     ps = {
         "type": "boolean",
         "description": (
-            "Shorthand for type=ProjectSnapshot (the CLI `--ps` flag). "
-            "If true, omit `type`; any other type value errors."
+            "Shorthand for type=ProjectSnapshot. If true, omit `type`; "
+            "any other type value errors."
         ),
     }
     ordered: dict[str, Any] = {}
@@ -844,6 +847,9 @@ def _list_input_properties() -> dict[str, Any]:
                 "to find a value this project's memory lacks; ask the user."
             ),
         },
+        "sort": {"description": "recent: newest first"},
+        "since_days": {"description": "Updated in the last N days"},
+        "name": {"description": "File-name glob, e.g. session-end-*"},
     })
 
 
@@ -880,14 +886,11 @@ def _search_input_properties() -> dict[str, Any]:
     """
     out_of_box = SearchConfig()
     props = schema_properties(SEARCH_SPEC, {
-        "query": {"description": "Natural language search query"},
-        "category": {
-            "description": "Filter by category (memory directory name): people, projects, decisions, insights, research",
-        },
+        "query": {"description": "Natural language query"},
+        "category": {"description": "Filter by category (memory directory)."},
         "limit": {
             "description": (
-                f"Max results to return (server default; {out_of_box.default_limit} "
-                "out of the box)"
+                f"Max results (server default; {out_of_box.default_limit} out of the box)"
             ),
             # Bounds the one unbounded path on this surface.
             # `full=true` caps each result at _FULL_CONTENT_HARD_CAP
@@ -901,73 +904,63 @@ def _search_input_properties() -> dict[str, Any]:
             # recall for consolidation and wiki-maintenance sweeps.
             "maximum": MCP_SEARCH_LIMIT_MAX,
         },
-        "date_after": {"description": "Filter results after an ISO date (e.g. 2024-01-01)"},
-        "date_before": {"description": "Filter results before an ISO date"},
-        "include_daily": {
-            "description": "Include daily session notes at full rank (default: false, daily/ files are penalized)",
-        },
+        "date_after": {"description": "Only results after an ISO date (e.g. 2024-01-01)"},
+        "date_before": {"description": "Only results before an ISO date"},
+        "include_daily": {"description": "Rank daily/ notes at full weight (penalized by default)."},
         # Telemetry stays out of default recall so monitoring churn does not
         # pollute human memory search.
-        "include_telemetry": {"description": "Include machine/monitor telemetry memories."},
+        "include_telemetry": {"description": "Include machine/monitor telemetry."},
         "include_other_projects": {
             "description": (
-                "Also return memories tagged to other projects. They "
-                "come after this project's results, under their own "
-                "heading, each labelled with its project and this "
-                "one's: context only, never this project's decisions. "
-                "Off by default: a project-scoped search leaves them "
-                "out. Don't turn this on to find a value this "
+                "Also return other projects' memories, after this project's, "
+                "labelled with their project: context only, never this "
+                "project's decisions. Don't turn this on to find a value this "
                 "project's memory lacks; ask the user instead."
             ),
         },
         "since_days": {
             "description": (
-                "Only return memories created/updated in the last "
-                "N days.  Equivalent to setting `date_after` to "
-                "now-N days; the API derives one from the other."
+                "Only memories created/updated in the last N days "
+                "(same as `date_after` = now minus N days)."
             ),
         },
-        "types": {"description": "Filter by memory type (matches frontmatter `type`)."},
+        "types": {"description": "Filter by memory type (frontmatter `type`)."},
         "where": {
             "description": "Frontmatter filters as key=value (e.g. status=open); all must match.",
         },
         "min_priority": {
             "minimum": 1,
             "maximum": 5,
-            "description": "Only return memories with human-assigned priority at least this value. Missing priority counts as normal (3).",
+            "description": "Only memories with priority at least this; missing counts as 3.",
         },
         "threshold": {
             "description": (
-                "Vector similarity floor (0.0-1.0); ignored in lexical mode. "
-                f"Server default; {out_of_box.mcp_threshold} out of the box."
+                "Vector similarity floor (0.0-1.0); ignored in lexical mode "
+                f"(server default; {out_of_box.mcp_threshold} out of the box)."
             ),
         },
         "tier": {
             "description": (
-                "How much of each hit to return. 'abstract' caps "
-                "every hit at ~300 chars (summary first) for cheap "
-                "relevance checks; 'overview' returns frontmatter "
-                "plus the head of the body; 'full' is the chunk "
-                "body. Omit to keep the default snippet view."
+                "'abstract': each hit capped at ~300 chars, summary first; "
+                "'overview': frontmatter plus the head of the body; 'full': "
+                "the chunk body. Omit for the default snippet."
             ),
         },
         # Read-only closure over the typed links; the caller opts in because
         # it multiplies file reads per hit.
         "resolve": {
             "description": (
-                "Attach evidence around each hit: 'linked' follows "
-                "superseded_by/contradicts/backed_by both ways under "
-                "fixed budgets; 'full' adds bounded unlinked discovery. "
-                "Each hit reports coverage and a resolution — a current "
-                "answer, an unresolved conflict with both sides, or "
-                "insufficient evidence. Default none."
+                "Attach evidence per hit: 'linked' follows superseded_by/"
+                "contradicts/backed_by both ways, bounded; 'full' adds bounded "
+                "unlinked discovery. Each hit gets coverage and a resolution: "
+                "a current answer, an unresolved conflict (both sides), or "
+                "insufficient evidence."
             ),
         },
         "include_retired": {
             "description": (
                 "With resolve: also show retired records (archived, "
-                "superseded, retracted, expired) in each hit's "
-                "evidence, labelled. Off by default."
+                "superseded, retracted, expired) in the evidence, labelled."
             ),
         },
     })
@@ -1204,6 +1197,7 @@ def _format_results(
         return head + "No results found." + ("\n".join(_format_receipt(receipt)) if receipt else "")
     head += MEMORY_IS_DATA + "\n"
     from palinode.core.scoring import (
+        describe_more_sections,
         other_project_label,
         other_projects_heading,
         split_other_projects,
@@ -1329,6 +1323,8 @@ def _format_results(
         # this project's, before anything else on the row.
         _other = r.get("other_project")
         other_label = f"{other_project_label(_other, project)} " if _other else ""
+        more = describe_more_sections(r)
+        more_label = f" [{more}]" if more else ""
 
         # pick body — snippet (default) or capped content (full=True).
         if full:
@@ -1349,7 +1345,7 @@ def _format_results(
         body = withhold_agent_directed(body or "")[0]
 
         entry = (
-            f"{other_label}[{rel}] ({match_label}){fresh_label}{span_label}{epi_label}{conf_label}{links_label}{refs_label}\n{(body or '').strip()}"
+            f"{other_label}[{rel}] ({match_label}){fresh_label}{span_label}{epi_label}{conf_label}{links_label}{refs_label}{more_label}\n{(body or '').strip()}"
         )
         evidence = r.get("evidence")
         if isinstance(evidence, dict):
@@ -1425,12 +1421,86 @@ CORE_TOOL_NAMES = frozenset(
 )
 
 
-def _resolve_tool_surface() -> ToolSurface:
+#: The header an HTTP client sends to ask for a smaller tool surface. It can
+#: narrow the instance's surface (``full`` to ``core``), never widen it: the
+#: surface is enforced at dispatch, and a client-chosen widening on a shared
+#: server would undo that. A per-repo choice is this header in that repo's MCP
+#: client config. A stdio client sets ``PALINODE_MCP_SURFACE`` for its own
+#: process instead.
+SURFACE_HEADER = "X-Palinode-Surface"
+
+
+def _instance_tool_surface() -> ToolSurface:
+    """The surface the operator set: ``PALINODE_MCP_SURFACE``, else the config."""
     if "PALINODE_MCP_SURFACE" in os.environ:
         return validate_tool_surface(
             os.environ["PALINODE_MCP_SURFACE"], "PALINODE_MCP_SURFACE"
         )
     return validate_tool_surface(config.tool_surface)
+
+
+def _resolve_tool_surface() -> ToolSurface:
+    """The surface for this request: the instance's, narrowed by the client.
+
+    Only ``core`` narrows anything (there are two surfaces). A request for
+    ``full`` on a core instance, or a value that is not a surface, leaves the
+    instance's surface as it is.
+    """
+    surface = _instance_tool_surface()
+    request = _http_request()
+    if surface == "full" and request is not None:
+        asked = (request.headers.get(SURFACE_HEADER) or "").strip().lower()
+        if asked == "core":
+            return "core"
+    return surface
+
+
+def _resolve_read_only() -> bool:
+    """Whether this MCP server runs read-only (``mcp_read_only``).
+
+    Read at call time, like the tool surface, from ``PALINODE_MCP_READ_ONLY``
+    when it is set and the loaded config otherwise. A malformed value turns
+    read-only mode on.
+    """
+    if "PALINODE_MCP_READ_ONLY" in os.environ:
+        return parse_read_only_flag(os.environ["PALINODE_MCP_READ_ONLY"])
+    return bool(config.mcp_read_only)
+
+
+def _is_read_only_tool(tool: types.Tool) -> bool:
+    """A tool whose annotation says it changes no memory.
+
+    The annotation is the only list: a tool without one counts as a write.
+    """
+    return bool(tool.annotations and tool.annotations.read_only_hint)
+
+
+_read_only_names: frozenset[str] | None = None
+
+
+def _read_only_tool_names() -> frozenset[str]:
+    global _read_only_names
+    if _read_only_names is None:
+        _read_only_names = frozenset(t.name for t in _all_tools() if _is_read_only_tool(t))
+    return _read_only_names
+
+
+#: The refusal a core-surface server gives a tool outside the core set. It
+#: starts with ``Error:`` so the dispatcher's error classification flags it.
+SURFACE_REFUSAL = (
+    "Error: {name} is not on this server's tool surface (core). It is served "
+    "by an instance with PALINODE_MCP_SURFACE=full, and most of these tools "
+    "have a `palinode` CLI command."
+)
+
+
+#: The refusal a read-only server gives a write tool. It starts with
+#: ``Error:`` so the dispatcher's error classification flags it.
+READ_ONLY_REFUSAL = (
+    "Error: read-only mode: {name} writes memory, and this Palinode MCP server "
+    "is read-only (PALINODE_MCP_READ_ONLY). Read with palinode_search, "
+    "palinode_read and palinode_list."
+)
 
 
 def _all_tools() -> list[types.Tool]:
@@ -1495,9 +1565,8 @@ def _all_tools() -> list[types.Tool]:
         types.Tool(
             name="palinode_search",
             description=(
-                "Search Palinode memory for relevant context about people, projects, "
-                "decisions, insights, or research. Returns the most relevant memory "
-                "file excerpts ranked by configured hybrid or lexical retrieval."
+                "Search Palinode memory (people, projects, decisions, insights, "
+                "research). Returns the best-matching excerpts, one per file."
             ),
             # ADR-022: properties come from the search spec; MCP supplies only
             # its own descriptions and its lower result cap. No `default`: an
@@ -1515,11 +1584,11 @@ def _all_tools() -> list[types.Tool]:
         types.Tool(
             name="palinode_save",
             description=(
-                "Save a memory (fact, decision, insight, project update) worth keeping "
-                "across sessions. Requires exactly one of `type` or `ps=true`. "
-                "On timeout the save may still have committed — palinode_search a "
-                "distinctive phrase before retrying, or you'll duplicate it. "
-                "`path` (e.g. team/x.md) names the file in place of <folder>/<slug>.md."
+                "Save a memory worth keeping across sessions. Requires exactly one "
+                "of `type` or `ps=true`. On timeout it may still have committed: "
+                "palinode_search a distinctive phrase before retrying, or you'll "
+                "duplicate it. `path` (e.g. team/x.md) names the file instead of "
+                "<folder>/<slug>.md."
             ),
             # ADR-022: properties come from the save spec; MCP supplies its
             # descriptions and `ps`. `type` is not required here: `ps` can supply it.
@@ -2627,7 +2696,8 @@ def _all_tools() -> list[types.Tool]:
                 "Fast palinode health check (<500ms). "
                 "Skips network probes and canary writes. "
                 "Checks path integrity, config consistency, and env-var drift. "
-                "Use this first; call palinode_doctor_deep when results are unclear."
+                "Use this first. If results are unclear, ask the operator to run "
+                "`palinode doctor` on the server."
             ),
             inputSchema={"type": "object", "properties": {}},
             annotations=types.ToolAnnotations(
@@ -2719,7 +2789,9 @@ def _all_tools() -> list[types.Tool]:
 async def list_tools() -> list[types.Tool]:
     tools = _all_tools()
     if _resolve_tool_surface() == "core":
-        return [tool for tool in tools if tool.name in CORE_TOOL_NAMES]
+        tools = [tool for tool in tools if tool.name in CORE_TOOL_NAMES]
+    if _resolve_read_only():
+        tools = [tool for tool in tools if _is_read_only_tool(tool)]
     return tools
 
 
@@ -2836,23 +2908,33 @@ def _format_list(data: list[dict[str, Any]], headers: Any, project: str | None) 
     A thin scoped listing says how many other projects' records it left out,
     in the line search uses; that line names no way to see them.
     """
-    from palinode.core.defaults import LIST_OTHER_PROJECTS_WITHHELD_HEADER
+    from palinode.core.defaults import (
+        LIST_OTHER_PROJECTS_WITHHELD_HEADER,
+        LIST_UNDATED_WITHHELD_HEADER,
+    )
     from palinode.core.scoring import (
         describe_other_projects_withheld,
+        describe_undated_withheld,
+        list_row_date,
         other_project_label,
         other_projects_heading,
         split_other_projects,
     )
 
-    try:
-        withheld = int(headers.get(LIST_OTHER_PROJECTS_WITHHELD_HEADER) or 0)
-    except (TypeError, ValueError):
-        withheld = 0
+    def _count(header: str) -> int:
+        try:
+            return int(headers.get(header) or 0)
+        except (TypeError, ValueError):
+            return 0
+
     withheld_line = describe_other_projects_withheld(
-        withheld, delivered=len(data), project=project,
+        _count(LIST_OTHER_PROJECTS_WITHHELD_HEADER), delivered=len(data), project=project,
     )
+    undated_line = describe_undated_withheld(_count(LIST_UNDATED_WITHHELD_HEADER))
     if not data:
-        return "\n".join(line for line in ("No files found.", withheld_line) if line)
+        return "\n".join(
+            line for line in ("No files found.", withheld_line, undated_line) if line
+        )
     own_rows, other_rows = split_other_projects(data)
     parts = []
     for index, f in enumerate(own_rows + other_rows):
@@ -2864,9 +2946,10 @@ def _format_list(data: list[dict[str, Any]], headers: Any, project: str | None) 
             c_tag = " [core]" if f.get("core") else ""
         other = f.get("other_project")
         lead = f"{other_project_label(other, project)} " if other else ""
-        parts.append(f"{lead}{f['file']} — {f.get('summary', '')}{c_tag}")
-    if withheld_line:
-        parts.append(withheld_line)
+        day = list_row_date(f)
+        dated = f" ({day})" if day else ""
+        parts.append(f"{lead}{f['file']}{dated} — {f.get('summary', '')}{c_tag}")
+    parts += [line for line in (withheld_line, undated_line) if line]
     return "\n".join(parts)
 
 
@@ -3336,6 +3419,8 @@ async def _tool_status(arguments: dict[str, Any]) -> list[types.TextContent]:
         f"  Git commits 7d: {s.get('git_commits_7d', '?')}",
         f"  Unpushed:       {s.get('unpushed_commits', '?')}",
         f"  API:            {_api_url('')}",
+        f"  MCP surface:    {_resolve_tool_surface()} ({len(await list_tools())} tools)",
+        f"  MCP mode:       {'read-only' if _resolve_read_only() else 'read-write'}",
     ]
     # Server-owned rule: the API's own statement, or say it wasn't reported.
     unverifiable = s.get("unverifiable_path_policy")
@@ -4008,6 +4093,13 @@ async def _dispatch_tool(name: str, arguments: dict[str, Any]) -> list[types.Tex
         handler = _TOOL_HANDLERS.get(name)
         if handler is None:
             return _text(f"Unknown tool: {name}")
+        # The surface and read-only mode are permissions, not advertisements:
+        # a tool outside them is refused here even when a client calls it by
+        # name, so what list_tools hides cannot be reached.
+        if _resolve_tool_surface() == "core" and name not in CORE_TOOL_NAMES:
+            return _text(SURFACE_REFUSAL.format(name=name))
+        if _resolve_read_only() and name not in _read_only_tool_names():
+            return _text(READ_ONLY_REFUSAL.format(name=name))
         rejected = _validate_arguments(name, arguments)
         if rejected is not None:
             return _text(rejected)
@@ -4039,6 +4131,13 @@ async def async_main() -> None:
 def main() -> None:
     """Synchronous entry point for setuptools console_scripts (stdio transport)."""
     asyncio.run(async_main())
+
+
+def _mcp_gate_token() -> str | None:
+    """The bearer that gates ``/mcp/``: the client token if set, else the API token."""
+    from palinode.core.auth import load_mcp_client_token
+
+    return load_mcp_client_token() or load_api_token()
 
 
 def _build_mcp_http_app(token: str | None):
@@ -4228,10 +4327,11 @@ def main_http(argv: list[str] | None = None) -> None:
     # PALINODE_API_ALLOW_UNAUTH=1 (the one opt-out knob, shared with the API;
     # no MCP twin) — and the intent gate keeps PALINODE_MCP_BIND_INTENT=public
     # meaning "token required". The MCP HTTP transport has no token of its
-    # own: PALINODE_API_TOKEN gates /mcp/ here AND protects the API this
-    # transport proxies to, so the check is "is the API it proxies to
-    # protected".
-    token = load_api_token()
+    # own by default: PALINODE_API_TOKEN gates /mcp/ here AND protects the API
+    # this transport proxies to. PALINODE_MCP_CLIENT_TOKEN, when set, gates
+    # /mcp/ instead (a read-only instance for a bot), and the API token stays
+    # on this process for its own calls. The gates below check /mcp/.
+    token = _mcp_gate_token()
     mcp_bind_intent_public = (
         os.environ.get("PALINODE_MCP_BIND_INTENT", "").lower() == "public"
     )
@@ -4244,9 +4344,9 @@ def main_http(argv: list[str] | None = None) -> None:
         host_var_kind=host_var_kind,
         exposure="every Palinode MCP tool (save/search/read/...) unauthenticated",
         detail=(
-            "The MCP HTTP transport has no token of its own: PALINODE_API_TOKEN "
-            "both gates /mcp/ here and protects the API it proxies to, so this "
-            "check is whether that API is protected."
+            "Unless PALINODE_MCP_CLIENT_TOKEN is set, the MCP HTTP transport "
+            "has no token of its own: PALINODE_API_TOKEN both gates /mcp/ here "
+            "and protects the API it proxies to."
         ),
     )
     validate_auth_config(

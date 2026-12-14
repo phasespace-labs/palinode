@@ -85,25 +85,6 @@ async def test_mcp_schema_semantics_match_golden(monkeypatch: pytest.MonkeyPatch
     assert await _schema_semantics() == expected
 
 
-@pytest.mark.asyncio
-async def test_mcp_schema_token_estimate_report(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PALINODE_MCP_SURFACE", "full")
-    tools = await list_tools()
-    estimates = [
-        (tool.name, len(json.dumps(tool.input_schema, sort_keys=True)) / 4)
-        for tool in sorted(tools, key=lambda item: item.name)
-    ]
-    total = sum(estimate for _, estimate in estimates)
-
-    with capsys.disabled():
-        print("\nMCP inputSchema estimated tokens (chars/4):")
-        for name, estimate in estimates:
-            print(f"{name}: {estimate:.1f}")
-        print(f"TOTAL: {total:.1f}")
-
-
 def _schema_tokens(tools: list[Any]) -> float:
     return sum(len(tool.model_dump_json()) / 4 for tool in tools)
 

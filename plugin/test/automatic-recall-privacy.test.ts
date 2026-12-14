@@ -33,6 +33,9 @@ function api(respond: (url: URL, options?: RequestInit) => unknown = (url) =>
   vi.stubGlobal("fetch", vi.fn(async (input: string, options?: RequestInit) => {
     const url = new URL(input);
     if (url.pathname === "/controls/check") return Response.json({ allowed: true });
+    // An older server: prime answers without `text`, so core recall takes the
+    // legacy `/list` path these cases cover (prime: session-start-prime.test.ts).
+    if (url.pathname === "/context/prime") return Response.json({ core_memories: [] });
     calls.push({ url, options });
     const result = respond(url, options);
     return result instanceof Response ? result : Response.json(result);

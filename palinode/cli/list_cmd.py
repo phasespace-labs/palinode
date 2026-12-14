@@ -4,7 +4,8 @@ from rich.markup import escape
 from palinode.cli._api import api_client
 from palinode.cli._format import console, print_result, get_default_format, OutputFormat
 from palinode.cli._options import validate_where
-from palinode.core.operations import CATEGORIES
+from palinode.core.scoring import list_row_date
+from palinode.core.operations import CATEGORIES, LIST_SORTS
 
 
 @click.command()
@@ -29,14 +30,28 @@ from palinode.core.operations import CATEGORIES
     is_flag=True,
     help="With --project: also list records tagged to other projects, labelled with their project.",
 )
+@click.option(
+    "--sort",
+    type=click.Choice(LIST_SORTS),
+    help="recent: newest first by last_updated, else created_at; undated last, ties by path.",
+)
+@click.option(
+    "--since-days",
+    type=int,
+    help="Only files updated in the last N days (last_updated, else created_at).",
+)
+@click.option("--name", help="Only files whose name matches this glob (e.g. 'session-end-*').")
 @click.option("--format", "fmt", type=click.Choice(["text", "json"]))
-def list_cmd(category, core_only, where, include_inbox, project, include_other_projects, fmt):
+def list_cmd(
+    category, core_only, where, include_inbox, project, include_other_projects,
+    sort, since_days, name, fmt,
+):
     """List memory files."""
     try:
         # Browse, not injection: a superseded or archived core memory stays
         # visible here (marked with why it no longer acts), while the
         # injection consumers of the same endpoint get it withheld.
-        data, withheld = api_client.list_files_scoped(
+        data, withheld, undated = api_client.list_files_window(
             category=category,
             core_only=core_only,
             include_retired_core=True,
@@ -44,10 +59,14 @@ def list_cmd(category, core_only, where, include_inbox, project, include_other_p
             include_inbox=include_inbox or None,
             project=project or None,
             include_other_projects=include_other_projects or None,
+            sort=sort,
+            since_days=since_days,
+            name=name,
         )
 
         from palinode.core.scoring import (
             describe_other_projects_withheld,
+            describe_undated_withheld,
             other_project_label,
             other_projects_heading,
             split_other_projects,
@@ -57,6 +76,7 @@ def list_cmd(category, core_only, where, include_inbox, project, include_other_p
         withheld_line = describe_other_projects_withheld(
             withheld, delivered=len(data), project=project, human=True,
         )
+        undated_line = describe_undated_withheld(undated)
 
         output_fmt = OutputFormat(fmt) if fmt else get_default_format()
 
@@ -64,13 +84,15 @@ def list_cmd(category, core_only, where, include_inbox, project, include_other_p
             # stdout stays the array a script parses; a labelled row carries
             # ``other_project``, and the withheld count goes to stderr.
             print_result(data, fmt=output_fmt)
-            if withheld_line:
-                click.echo(withheld_line, err=True)
+            for line in (withheld_line, undated_line):
+                if line:
+                    click.echo(line, err=True)
         else:
             if not data:
                 console.print("No files found.")
-                if withheld_line:
-                    console.print("[yellow]" + escape(withheld_line) + "[/yellow]")
+                for line in (withheld_line, undated_line):
+                    if line:
+                        console.print("[yellow]" + escape(line) + "[/yellow]")
                 return
 
             # Opted-in records from other projects print after this project's
@@ -102,8 +124,9 @@ def list_cmd(category, core_only, where, include_inbox, project, include_other_p
                     console.print(f"[yellow]{label}[/yellow]" + _row_line(item, name=item["file"]))
                 console.print("")
 
-            if withheld_line:
-                console.print("[yellow]" + escape(withheld_line) + "[/yellow]")
+            for line in (withheld_line, undated_line):
+                if line:
+                    console.print("[yellow]" + escape(line) + "[/yellow]")
             console.print(f"[bold]{len(data)} files ({core_count} core)[/bold]")
 
     except Exception as e:
@@ -123,6 +146,8 @@ def _row_line(item: dict, name: str | None = None) -> str:
         )
     else:
         core_tag = " [bold green]\\[core][/bold green]" if item["core"] else ""
+    day = list_row_date(item)
+    dated = f" [dim]{day}[/dim]" if day else ""
     if summary:
-        return f"  {name:<16} — {summary}{core_tag}"
-    return f"  {name:<16}{core_tag}"
+        return f"  {name:<16}{dated} — {summary}{core_tag}"
+    return f"  {name:<16}{dated}{core_tag}"

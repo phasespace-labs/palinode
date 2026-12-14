@@ -123,29 +123,37 @@ def test_dense_assertion_is_demoted_without_losing_structured_evidence(selection
                      body="An independent scheduling observation with contextual details. " * 8,
                      cosine=0.1, type="Insight", entities=["project/orbitkit"])
     small = build_bundle(BundleRequest(query=QUERY, prompt=True,
-                                      budget=BundleBudget(max_items=3, max_chars=1500)))
+                                      budget=BundleBudget(max_items=3, max_chars=1000)))
     assert len(small.selected) == 1
     assert "demoted" in small.coverage["reasons"]
     assert small.selected[0].to_dict()["delivery"]["form"] == "minimal"
     assert len(small.selected[0].to_dict()["discovered"]) == 4
     assert small.to_dict()["text"].count("also found (unlinked)") == 0
-    assert "+4 more unlinked" in small.to_dict()["text"]
-    assert len(small.to_dict()["text"]) <= 1500
+    # A prompt request is rendered compactly: no pointer to the plain ones.
+    assert "more unlinked" not in small.to_dict()["text"]
+    assert len(small.to_dict()["text"]) <= 1000
+    explicit_small = build_bundle(BundleRequest(query=QUERY,
+                                               budget=BundleBudget(max_items=3, max_chars=1500)))
+    assert "+4 more unlinked" in explicit_small.to_dict()["text"]
     roomy = build_bundle(BundleRequest(query=QUERY, prompt=True,
                                       budget=BundleBudget(max_items=3, max_chars=8000)))
     assert len(roomy.selected) == 1
     assert len(roomy.selected[0].discovered) == 4
-    assert roomy.to_dict()["text"].count("also found (unlinked)") == 3
-    assert "+1 more unlinked" in roomy.to_dict()["text"]
+    assert roomy.to_dict()["text"].count("also found (unlinked)") == 0
+    assert "more unlinked" not in roomy.to_dict()["text"]
+    explicit = build_bundle(BundleRequest(query=QUERY,
+                                         budget=BundleBudget(max_items=3, max_chars=8000)))
+    assert explicit.to_dict()["text"].count("also found (unlinked)") == 3
+    assert "+1 more unlinked" in explicit.to_dict()["text"]
 
 
-def test_hook_budget_delivers_assertion_with_bounded_unlinked_evidence(selection_store):
+def test_explicit_budget_delivers_assertion_with_bounded_unlinked_evidence(selection_store):
     write_record(selection_store, "decisions/batch-bound", entities=["project/orbitkit"])
     for i in range(12):
         write_record(selection_store, f"insights/background-{i}", cosine=0.1,
                      body="Independent scheduling observation with contextual details. " * 8,
                      type="Insight", entities=["project/orbitkit"])
-    bundle = build_bundle(BundleRequest(query=QUERY, prompt=True,
+    bundle = build_bundle(BundleRequest(query=QUERY,
                                        budget=BundleBudget(max_items=3, max_chars=2700)))
     assert bundle.retrieval["confidence"] == "confident"
     assert len(bundle.selected) == 1
@@ -158,6 +166,87 @@ def test_hook_budget_delivers_assertion_with_bounded_unlinked_evidence(selection
     delivered = {r["ref"] for r in bundle.receipt["supplied"]}
     shown = {d.ref for d in bundle.selected[0].discovered[:3]}
     assert delivered == shown | {"decisions/batch-bound"}
+
+
+def _shared_topic_store(root):
+    """A decision in project orbitkit, and unlinked records beside it through a
+    shared topic: one of orbitkit's own, one global, one of another project's,
+    and one global record that is contested."""
+    topic = "topic/scheduling"
+    write_record(root, "decisions/batch-bound", entities=["project/orbitkit", topic])
+    body = "An independent scheduling observation with contextual details. " * 3
+    write_record(root, "insights/ours", body=body, cosine=0.1, type="Insight",
+                 entities=["project/orbitkit", topic])
+    write_record(root, "insights/global", body=body, cosine=0.1, type="Insight",
+                 entities=[topic])
+    write_record(root, "insights/theirs", body=body, cosine=0.1, type="Insight",
+                 entities=["project/elsewhere", topic])
+    write_record(root, "insights/disputed", body=body, cosine=0.1, type="Insight",
+                 entities=[topic], contradicts=["insights/global"])
+
+
+@pytest.mark.parametrize("max_chars", [1650, 900])
+def test_compact_keeps_the_projects_own_discoveries_and_drops_the_rest(
+    selection_store, max_chars,
+):
+    from palinode.core.scope import search_scope_chain
+
+    _shared_topic_store(selection_store)
+    chain = search_scope_chain(context=["project/orbitkit"])
+    request = BundleRequest(query=QUERY, prompt=True, include_other_projects=True,
+                            budget=BundleBudget(max_items=3, max_chars=max_chars))
+    bundle = build_bundle(request, chain=chain)
+    found = {d.ref: d for d in bundle.selected[0].discovered}
+    assert set(found) == {"insights/ours", "insights/global", "insights/theirs",
+                          "insights/disputed"}
+    assert found["insights/ours"].same_project
+    assert not found["insights/global"].same_project
+    assert not found["insights/theirs"].same_project
+
+    text = bundle.to_dict()["text"]
+    assert len(text) <= max_chars
+    # Contested: shown whatever the budget or project.
+    assert "also found (unlinked): [insights/disputed]" in text
+    assert "insights/global" not in text.replace("contradicts", "")
+    assert "[insights/theirs]" not in text
+    assert "more unlinked" not in text
+    if bundle.selected[0].trimmed_statement is None:
+        assert "also found (unlinked): [insights/ours]" in text
+        assert text.count("also found (unlinked)") == 2
+    supplied = {r["ref"] for r in bundle.receipt["supplied"]}
+    assert "insights/theirs" not in supplied and "insights/global" not in supplied
+
+    # The explicit rendering is unchanged: every plain one is named.
+    explicit = build_bundle(BundleRequest(query=QUERY, include_other_projects=True,
+                                          budget=BundleBudget(max_items=3, max_chars=4000)),
+                            chain=chain).to_dict()["text"]
+    assert explicit.count("also found (unlinked)") == 4
+
+
+def test_hook_budget_delivers_the_assertion_without_plain_unlinked_evidence(selection_store):
+    """The per-prompt rendering: the answer, without diagnostics or plain discoveries."""
+    write_record(selection_store, "decisions/batch-bound", entities=["project/orbitkit"])
+    for i in range(12):
+        write_record(selection_store, f"insights/background-{i}", cosine=0.1,
+                     body="Independent scheduling observation with contextual details. " * 8,
+                     type="Insight", entities=["project/orbitkit"])
+    bundle = build_bundle(BundleRequest(query=QUERY, prompt=True,
+                                       budget=BundleBudget(max_items=3, max_chars=1650)))
+    assert bundle.retrieval["confidence"] == "confident"
+    assert len(bundle.selected) == 1
+    # The structured result still carries every discovery.
+    assert len(bundle.selected[0].discovered) == 12
+    data = bundle.to_dict()
+    assert len(data["selected"][0]["discovered"]) == 12
+    text = data["text"]
+    assert "- [decisions/batch-bound]" in text
+    for gone in ("also found (unlinked)", "more unlinked", "    why:", "    revision:",
+                 "Retrieval:"):
+        assert gone not in text
+    assert "Coverage:" in text and "Receipt:" in text
+    assert len(text) <= 1650
+    # Only what the text names is supplied.
+    assert {r["ref"] for r in bundle.receipt["supplied"]} == {"decisions/batch-bound"}
 
 
 @pytest.mark.parametrize("max_chars,max_tokens", [(900, 0), (8000, 225)])
@@ -194,6 +283,16 @@ def test_unlinked_rendering_prefers_query_matches_and_keeps_contested_evidence(s
     assert "also found (unlinked): [insights/relevant]" in text
     assert "also found (unlinked): [insights/contested] [contested]" in text
     assert text.count("also found (unlinked)") == 4
+    # The per-prompt rendering keeps the contested one and drops the plain ones.
+    compact = build_bundle(BundleRequest(ref="decisions/batch-bound", query="watermark",
+                                        prompt=True,
+                                        budget=BundleBudget(max_items=1, max_chars=1650)))
+    text = compact.to_dict()["text"]
+    assert "also found (unlinked): [insights/contested] [contested]" in text
+    assert text.count("also found (unlinked)") == 1
+    assert "more unlinked" not in text
+    supplied = {r["ref"] for r in compact.receipt["supplied"]}
+    assert "insights/contested" in supplied and "insights/relevant" not in supplied
 
 
 @pytest.mark.asyncio

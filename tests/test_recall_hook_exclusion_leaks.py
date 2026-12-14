@@ -21,6 +21,7 @@ import pytest
 from palinode.hooks import script as _hook_script
 from palinode.core.capture_policy import update_capture_policy
 from palinode.core.config import config
+from tests._hook_helpers import STUB_POLICY_CHECK, policy_check_server
 
 SESSION_START_HOOK_SCRIPT = _hook_script("palinode-session-start.sh")
 USER_PROMPT_SUBMIT_HOOK_SCRIPT = _hook_script("palinode-user-prompt-submit.sh")
@@ -34,9 +35,17 @@ pytestmark = pytest.mark.skipif(not shutil.which("jq"), reason="the hooks need j
 PRIME = {"core_memories": [{"file": "decisions/private.md", "summary": SECRET}]}
 
 
+@pytest.fixture(scope="module")
+def policy_port():
+    with policy_check_server() as port:
+        yield port
+
+
 @pytest.mark.parametrize("hook", ["session-start", "user-prompt-submit"])
 @pytest.mark.parametrize("scope", ["project", "path", "allowed"])
-def test_recall_hooks_do_not_send_or_inject_for_an_excluded_scope(tmp_path, monkeypatch, hook, scope):
+def test_recall_hooks_do_not_send_or_inject_for_an_excluded_scope(
+    tmp_path, monkeypatch, policy_port, hook, scope,
+):
     memory = tmp_path / "store"
     memory.mkdir()
     monkeypatch.setattr(config, "memory_dir", str(memory))
@@ -52,10 +61,11 @@ def test_recall_hooks_do_not_send_or_inject_for_an_excluded_scope(tmp_path, monk
     (tmp_path / "hook.sh").write_text(script)
     stub = tmp_path / "bin"
     stub.mkdir()
-    (stub / "curl").write_text(f"#!{sys.executable}\n" + f'''
+    # The stub asks this process's evaluator (policy_check_server) rather than
+    # importing palinode on every call.
+    (stub / "curl").write_text(f"#!{sys.executable} -IS\n" + STUB_POLICY_CHECK + f'''
 import json, os, sys
 from pathlib import Path
-from palinode.core.capture_policy import evaluate_capture_policy
 args = sys.argv[1:]
 url = next(a for a in args if a.startswith("http"))
 flag = next((f for f in ("-d", "--data-binary", "--data-urlencode") if f in args), None)
@@ -66,7 +76,7 @@ root = Path(os.environ["STUB_DIR"])
 with (root / "requests.jsonl").open("a") as out:
     out.write(json.dumps({{"url": url, "body": data, "args": args}}) + "\\n")
 if url.endswith("/controls/check"):
-    result = evaluate_capture_policy(**json.loads(data)).public()
+    result = check_policy(data)
     with (root / "decisions.jsonl").open("a") as out:
         out.write(json.dumps(result) + "\\n")
     print(json.dumps(result))
@@ -82,7 +92,7 @@ else:
     env = {"PATH": f"{stub}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
            "HOME": str(tmp_path), "TMPDIR": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path / "cache"),
            "STUB_DIR": str(stub), "PYTHONPATH": str(ROOT), "PALINODE_DIR": str(memory),
-           "PALINODE_PROJECT": "private-project"}
+           "PALINODE_PROJECT": "private-project", "STUB_POLICY_PORT": str(policy_port)}
     payload = {"session_id": "fixture-session", "cwd": str(workspace), "source": "startup",
                "hook_event_name": "SessionStart" if hook == "session-start" else "UserPromptSubmit",
                "prompt": f"Which batch did we agree on? The key is {SECRET}"}

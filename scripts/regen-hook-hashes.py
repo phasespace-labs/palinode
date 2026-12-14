@@ -74,11 +74,42 @@ def _git(*args: str) -> str:
     ).stdout
 
 
-def _show(rev: str, path: str) -> str | None:
-    result = subprocess.run(
-        ["git", "show", f"{rev}:{path}"], cwd=REPO_ROOT, capture_output=True, text=True,
-    )
-    return result.stdout if result.returncode == 0 else None
+def _read_files(specs: list[str]) -> dict[str, str]:
+    """The text of each ``<rev>:<path>`` in *specs*: two git processes in all.
+
+    A spec whose path is absent at that revision is left out. The revisions
+    share a handful of blobs, so each distinct blob is read once. Decoded as
+    ``git show`` output read in text mode would be (UTF-8, universal newlines),
+    so a content hashes the same however it was read.
+    """
+    if not specs:
+        return {}
+    check = subprocess.run(
+        ["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        cwd=REPO_ROOT, input="".join(f"{spec}\n" for spec in specs),
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    blob_of: dict[str, str] = {}
+    for spec, line in zip(specs, check, strict=True):
+        sha, _, kind = line.partition(" ")
+        if kind == "blob":
+            blob_of[spec] = sha
+    unique = list(dict.fromkeys(blob_of.values()))
+    if not unique:
+        return {}
+    raw = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=REPO_ROOT,
+        input="".join(f"{sha}\n" for sha in unique).encode(), capture_output=True, check=True,
+    ).stdout
+    text_of: dict[str, str] = {}
+    pos = 0
+    for sha in unique:
+        header_end = raw.index(b"\n", pos)
+        size = int(raw[pos:header_end].split()[2])
+        body = raw[header_end + 1: header_end + 1 + size]
+        pos = header_end + 1 + size + 1  # the body is followed by a newline
+        text_of[sha] = body.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return {spec: text_of[sha] for spec, sha in blob_of.items()}
 
 
 def _sha(text: str) -> str:
@@ -106,19 +137,32 @@ def _init_constants(source: str) -> dict[str, str]:
     return found
 
 
-def _contents_at(rev: str) -> dict[str, set[str]]:
-    """Every copy of each script in one revision's tree."""
-    out: dict[str, set[str]] = {name: set() for name in SCRIPT_NAMES}
-    init = _show(rev, INIT_PY)
-    if init:
-        for name, text in _init_constants(init).items():
-            out[name].add(text)
-    for directory in (EXAMPLES_DIR, PACKAGE_DIR):
-        for name in SCRIPT_NAMES:
-            text = _show(rev, f"{directory}/{name}")
+def _contents_at(revs: list[str]) -> dict[str, dict[str, set[str]]]:
+    """Every copy of each script in each revision's tree, keyed by revision."""
+    script_paths = [
+        (name, f"{directory}/{name}")
+        for directory in (EXAMPLES_DIR, PACKAGE_DIR)
+        for name in SCRIPT_NAMES
+    ]
+    files = _read_files([
+        f"{rev}:{path}" for rev in revs for path in (INIT_PY, *(p for _, p in script_paths))
+    ])
+    constants: dict[str, dict[str, str]] = {}  # one parse per distinct init.py
+    contents: dict[str, dict[str, set[str]]] = {}
+    for rev in revs:
+        out: dict[str, set[str]] = {name: set() for name in SCRIPT_NAMES}
+        init = files.get(f"{rev}:{INIT_PY}")
+        if init:
+            if init not in constants:
+                constants[init] = _init_constants(init)
+            for name, text in constants[init].items():
+                out[name].add(text)
+        for name, path in script_paths:
+            text = files.get(f"{rev}:{path}")
             if text is not None:
                 out[name].add(text)
-    return out
+        contents[rev] = out
+    return contents
 
 
 def _releases() -> list[tuple[str, str]]:
@@ -146,8 +190,8 @@ def generate(existing: dict | None) -> dict:
         if sha not in scripts[name]:
             scripts[name][sha] = {"sha256": sha, "version": hook_version(text), "released": None}
 
-    for rev in _history():
-        for name, texts in _contents_at(rev).items():
+    for contents in _contents_at(_history()).values():
+        for name, texts in contents.items():
             for text in sorted(texts):
                 record(name, text)
     for name in SCRIPT_NAMES:
@@ -155,8 +199,10 @@ def generate(existing: dict | None) -> dict:
         if path.is_file():
             record(name, path.read_text(encoding="utf-8"))
 
-    for tag, version in _releases():
-        for name, texts in _contents_at(tag).items():
+    releases = _releases()
+    released = _contents_at([tag for tag, _ in releases])
+    for tag, version in releases:
+        for name, texts in released[tag].items():
             for text in texts:
                 entry = scripts[name].get(_sha(text))
                 if entry is not None and entry["released"] is None:

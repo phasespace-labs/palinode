@@ -1264,6 +1264,9 @@ injection surfaces).
 | `--include-inbox` | off | Also list `inbox/`, where ActionItems are saved |
 | `--project PROJECT` | none | List what a search scoped to `PROJECT` selects: its records and records naming no project |
 | `--include-other-projects` | off | With `--project`, also list records tagged to other projects, labelled with their project |
+| `--sort [default\|recent]` | `default` | `recent`: newest first by `last_updated`, else `created_at` (see below) |
+| `--since-days N` | none | Only files whose `last_updated`, else `created_at`, is within the last `N` days |
+| `--name GLOB` | none | Only files whose name matches `GLOB`, with or without `.md` (e.g. `'session-end-*'`) |
 | `--format [text\|json]` | auto | Output format |
 
 ```bash
@@ -1271,7 +1274,23 @@ palinode list --category decisions
 palinode list --core --format json
 palinode list --include-inbox --where type=ActionItem --where status=open
 palinode list --project my-app --category decisions
+palinode list --project my-app --name '*-snapshot-*' --sort recent --since-days 14
+palinode list --project my-app --name 'session-end-*' --sort recent --since-days 14
 ```
+
+Text rows show each file's `last_updated` date. The default order compares
+`last_updated` as text, which misorders timestamps written with different
+offsets and ignores `created_at`. `--sort recent` is strictly newest first by
+the stamp `palinode search --since-days` reads: `last_updated`, else
+`created_at`. Undated records (neither readable) come after every dated one,
+newest file mtime first among themselves, and the file path breaks any tie.
+`--since-days` applies the same window as `palinode search --since-days`. It
+leaves undated records out and says how many, as search does; in JSON mode that
+line goes to stderr. `0` or less means no window.
+
+The two `--name` lines above are the recall read: the first row of each is the
+newest hand-saved snapshot and the newest session-end note. A compaction
+checkpoint (`compaction-checkpoint-<session>`) matches neither glob.
 
 `palinode list` is a browse surface: without `--project` it lists every
 project's records, whatever project the shell resolves to. With `--project` it
@@ -2028,7 +2047,7 @@ The path is refused, with nothing written and no folder made, when it:
   API and the OpenClaw plugin) writes the type into a file that has **no** type,
   a legacy file from before types, and keeps its other front matter. It never
   changes a type a file already has, and never types a daily note. The MCP tool
-  does not advertise it yet: its save schema is at its size budget.
+  does not advertise it: its save schema is kept small.
 
 The folders named above are the ones the shared skip rule reserves
 (`palinode.core.skip_dirs.is_skipped_path`), so a widening of that rule widens

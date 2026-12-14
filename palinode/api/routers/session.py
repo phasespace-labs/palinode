@@ -21,6 +21,12 @@ from pydantic import BaseModel
 from palinode.consolidation.fact_ids import document_fact_ids, stamp_fact_id
 from palinode.core import git_tools
 from palinode.core.config import config
+from palinode.core.credentials import (
+    credential_refusal,
+    describe_findings,
+    finding_rows,
+    redact_credentials,
+)
 from palinode.core.envelope import envelope_complaint
 from palinode.core.operations import PROMPT_TASKS
 from palinode.core.parser import parse_frontmatter
@@ -171,6 +177,40 @@ def _first_envelope_complaint(req: SessionEndRequest) -> str | None:
     return None
 
 
+def _screen_session_credentials(
+    req: SessionEndRequest, *, automatic: bool,
+) -> tuple[str, list[str] | None, list[str] | None, list[dict[str, Any]]]:
+    """The summary and arrays with credential values handled, plus what was redacted.
+
+    An explicit session-end holding a value raises HTTP 400 naming each
+    field, kind and position. An automatic capture gets each value replaced
+    by its marker; the redactions come back as ``field``/``kind``/``line``/
+    ``column`` rows. The value itself is never logged or returned.
+    """
+    found: list = []
+
+    def screen(text: str, field: str) -> str:
+        redacted, findings = redact_credentials(text)
+        found.extend((field, finding) for finding in findings)
+        return redacted
+
+    summary = screen(req.summary, "summary")
+    arrays = []
+    for label, items in (("decisions", req.decisions), ("blockers", req.blockers)):
+        arrays.append(
+            None if items is None
+            else [screen(item, f"{label}[{i}]") for i, item in enumerate(items)]
+        )
+    if not found:
+        return req.summary, req.decisions, req.blockers, []
+    if not automatic:
+        refusal = credential_refusal(found)
+        logger.warning("session-end refused: %s", refusal)
+        raise HTTPException(status_code=400, detail=refusal)
+    logger.warning("automatic session-end: redacted %s", describe_findings(found))
+    return summary, arrays[0], arrays[1], finding_rows(found)
+
+
 def _status_pointer(individual_file: str | None, daily_rel: str) -> str:
     """Memory-relative path of the durable home for this session's full entry.
 
@@ -276,6 +316,14 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
         logger.warning("session-end rejected: %s", complaint)
         raise HTTPException(status_code=400, detail=complaint)
 
+    # A credential value never reaches the daily note, the status line or the
+    # indexed file. An explicit call is refused, with the kind and position
+    # only; an automatic capture has each value replaced by a marker, since
+    # nobody is there to read a refusal and the hook keeps no fallback copy.
+    summary, decisions, blockers, credentials_redacted = _screen_session_credentials(
+        req, automatic=automatic,
+    )
+
     today = _utc_now().strftime("%Y-%m-%d")
     now_iso = _utc_now().isoformat().replace("+00:00", "Z")
 
@@ -285,7 +333,6 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
     # reconstruct it. Runs on the extracted text only — the summary and the
     # decision/blocker bullets — and refuses quoted text, blockquotes, code and
     # anything vague; see palinode.core.relative_dates.normalize_text.
-    summary, decisions, blockers = req.summary, req.decisions, req.blockers
     if config.write.normalize_relative_dates:
         anchor = _utc_now().date()
         summary, summary_count = normalize_text(summary, anchor)
@@ -568,6 +615,8 @@ def session_end_api(req: SessionEndRequest, request: Request = None) -> dict[str
     }
     if deduplicated_against is not None:
         response["deduplicated_against"] = deduplicated_against
+    if credentials_redacted:
+        response["credentials_redacted"] = credentials_redacted
     return response
 
 

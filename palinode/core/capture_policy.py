@@ -161,6 +161,16 @@ def _normalize_path(value: object) -> str:
         raise CapturePolicyError("Invalid path exclusion") from exc
 
 
+class UnreadableRequestPath(CapturePolicyError):
+    """A request path runs through a directory this process may not read.
+
+    The path exists, but a component of it cannot be inspected here (EACCES):
+    a client running as root, or a 0700 home, seen by a server running as
+    another user. It differs from a path that is malformed or that loops: the
+    client's path is fine, this server just cannot look inside it.
+    """
+
+
 def _canonical_request_path(value: object) -> str:
     """The real location of an automatic request's own path (a hook's cwd or transcript).
 
@@ -190,11 +200,15 @@ def _canonical_request_path(value: object) -> str:
         except (FileNotFoundError, NotADirectoryError):
             missing = raw.parts[1 + index:]
             break
+        except PermissionError as exc:
+            raise UnreadableRequestPath("Unverifiable path") from exc
         except OSError as exc:
             raise CapturePolicyError("Unverifiable path") from exc
         existing = probe
     try:
         real = os.path.realpath(existing, strict=True)
+    except PermissionError as exc:
+        raise UnreadableRequestPath("Unverifiable path") from exc
     except (OSError, RuntimeError) as exc:
         raise CapturePolicyError("Unverifiable path") from exc
     return str(Path(real, *missing))
@@ -394,7 +408,15 @@ def evaluate_capture_policy(
     # checked against the exclusions. The project is resolved from the cwd as
     # the caller wrote it, so a checkout reached through a link keeps the name
     # the user sees.
+    #
+    # A cwd this server may not read (EACCES) is still the client's real
+    # directory, so with no exclusion to check it names the project the same
+    # way a path from another host does: from the path as sent. It is never
+    # followed, and it is not an exclusion candidate; with an exclusion
+    # configured an unverifiable path still fails closed, because a symlink
+    # this server cannot see could lead into an excluded directory.
     normalized_cwd: str | None = None
+    unreadable_cwd: str | None = None
     candidates: list[str] = []
     unverifiable = False
     for is_cwd, value in ((True, cwd), (False, source_path)):
@@ -402,6 +424,11 @@ def evaluate_capture_policy(
             continue
         try:
             real = _canonical_request_path(value)
+        except UnreadableRequestPath:
+            unverifiable = True
+            if is_cwd:
+                unreadable_cwd = os.path.normpath(str(value))
+            continue
         except CapturePolicyError:
             unverifiable = True
             continue
@@ -410,6 +437,8 @@ def evaluate_capture_policy(
             normalized_cwd = os.path.normpath(value)
     if unverifiable and (policy.excluded_paths or policy.excluded_projects):
         return PolicyDecision(False, "invalid_scope")
+    if normalized_cwd is None:
+        normalized_cwd = unreadable_cwd
     # The project an allowed capture writes under. It differs from the one the
     # exclusions are checked against in one case only: a directory with no git
     # identity, whose basename is checked (as before) but not recorded.

@@ -24,7 +24,7 @@ import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from palinode.core.scope import effective_project_scope
 from palinode.core.config import config
@@ -78,6 +78,15 @@ class PrimeRequest(BaseModel):
     # deliberately opts into the automatic classification.
     automatic: bool = False
     source_path: str | None = None
+    #: The client the digest is rendered for (``claude-code``, ``codex``,
+    #: ``cursor``, ``agy``, ``pi``, ``cline`` …). Selects that
+    #: client's entry in ``context.injection_by_client``; an unlisted client
+    #: gets the shared budget.
+    client: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    #: The caller's own ceiling on the rendered text, in characters. It can
+    #: lower the configured budget, never raise it. ``0`` or omitted: no
+    #: caller ceiling.
+    max_chars: int | None = Field(default=None, ge=0, le=1_000_000)
 
 
 @router.post("/context/prime")
@@ -85,7 +94,7 @@ def context_prime_api(req: PrimeRequest) -> dict[str, Any]:
     """Session-start context digest for the resolved scope.
 
     Returns ``{project, core_memories, recent_decisions, open_action_items,
-    recent_snapshots, _palinode_hint, mode, scope_chain, receipt}`` — the
+    recent_snapshots, _palinode_hint, mode, scope_chain, receipt, text}`` — the
     bounded ADR-012 digest (built
     from frontmatter reads only; no embeds, no LLM), plus the resolved scope
     chain. Project-scoped rows are returned only when a project actually
@@ -97,12 +106,18 @@ def context_prime_api(req: PrimeRequest) -> dict[str, Any]:
     exact revision it was supplied at, its disposition, the known origin
     lineage, the resolved scope and policy, the evaluation time and the next
     known temporal transition among the delivered records. A receipt-only audit envelope records the delivery without recall events.
+
+    ``text`` is the session-start text rendered from that same digest,
+    framed and packed against the budget for ``client`` and ``max_chars``.
+    It is empty when the digest holds nothing. Hooks and plugins inject it
+    as it is, so every client gets every section the server selected.
     """
     from palinode.core.capture_policy import evaluate_capture_policy
     from palinode.core.context_prime import (
         RESOLUTION_BASES,
         ProjectResolution,
         build_context_digest,
+        format_session_start_text,
     )
     from palinode.core.receipt import build_digest_receipt
 
@@ -152,6 +167,9 @@ def context_prime_api(req: PrimeRequest) -> dict[str, Any]:
         project=project_arg,
         scope_chain=chain if mode == "scoped" else None,
         resolution=resolution,
+        client=req.client,
+        max_chars_cap=req.max_chars or None,
+        framed=True,
     )
 
     logger.info(
@@ -184,4 +202,5 @@ def context_prime_api(req: PrimeRequest) -> dict[str, Any]:
         "mode": mode,
         "scope_chain": chain.as_list(),
         "receipt": public_receipt,
+        "text": format_session_start_text(digest),
     }

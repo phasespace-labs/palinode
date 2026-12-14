@@ -30,6 +30,19 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from tests.integration._smoke_args import SKIP_TOOLS, TOOL_SMOKE_ARGS
 
 
+#: ``python -m palinode.api.server``, with the shared Ollama client's backoff
+#: sleep removed first. No Ollama runs under test, so each tool that reaches the
+#: embedder would otherwise wait out the full retry backoff (about five seconds)
+#: before getting the same refusal. The server has no setting for this, and the
+#: retries and circuit breaker still run; only the waiting is gone.
+_API_SERVER_WITHOUT_BACKOFF = (
+    "import runpy\n"
+    "from palinode.core import ollama_client\n"
+    "ollama_client.get_ollama_client()._sleep = lambda _seconds: None\n"
+    "runpy.run_module('palinode.api.server', run_name='__main__', alter_sys=True)\n"
+)
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -100,20 +113,23 @@ def api_subprocess(tmp_path_factory):
         "PALINODE_DIR": str(tmp_dir),
         "PALINODE_API_HOST": "127.0.0.1",
         "PALINODE_API_PORT": str(port),
+        # These tests cover every tool; the shipped default (core) serves 12.
+        "PALINODE_MCP_SURFACE": "full",
     }
+    env.pop("PALINODE_MCP_READ_ONLY", None)
     # Clear any inherited auth/bind-intent settings from the dev machine —
     # keep the test sealed off from the developer's running palinode.
     env.pop("PALINODE_API_TOKEN", None)
     env.pop("PALINODE_API_TOKEN_FILE", None)
     env.pop("PALINODE_API_BIND_INTENT", None)
 
-    # Use `python -m palinode.api.server` rather than the `palinode-api`
-    # console script — the script may not be on PATH when pytest is invoked
-    # without venv activation, but `sys.executable` always resolves to the
-    # interpreter that imported `palinode`, so the module is guaranteed
-    # importable.
+    # Run the server module as `python -m palinode.api.server` would, rather
+    # than the `palinode-api` console script — the script may not be on PATH
+    # when pytest is invoked without venv activation, but `sys.executable`
+    # always resolves to the interpreter that imported `palinode`, so the
+    # module is guaranteed importable.
     proc = subprocess.Popen(
-        [sys.executable, "-m", "palinode.api.server"],
+        [sys.executable, "-c", _API_SERVER_WITHOUT_BACKOFF],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -179,6 +195,21 @@ async def test_initialize_and_list_tools(api_subprocess):
     expected = set(TOOL_SMOKE_ARGS.keys())
     missing = expected - names
     assert not missing, f"tools/list missing tools: {sorted(missing)}"
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_a_server_with_no_surface_setting_serves_core(api_subprocess):
+    """The shipped default, in a real process: twelve core tools, nothing else."""
+    from palinode.mcp import CORE_TOOL_NAMES
+
+    _port, _tmp_dir, env = api_subprocess
+    default_env = {k: v for k, v in env.items() if k != "PALINODE_MCP_SURFACE"}
+    async with stdio_client(_stdio_params(default_env)) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.list_tools()
+    assert {t.name for t in result.tools} == set(CORE_TOOL_NAMES)
 
 
 @pytest.mark.slow

@@ -110,38 +110,19 @@ def test_codex_session_start_gets_its_projects_core_memories_never_anothers(
     assert start_live.GLOBAL_ID in context
     assert start_live.BETA_ID not in context
 
-
-def test_codex_session_start_in_the_other_project(two_projects, live_api, checkout):
+    # The same store from the other project's checkout, and from neither.
     context = _run_registered("SessionStart", checkout("beta"), CODEX_SESSION_START, live_api)
     assert start_live.BETA_ID in context and start_live.GLOBAL_ID in context
     assert start_live.ALPHA_ID not in context
 
-
-def test_codex_session_start_in_neither_project_gets_only_the_global_one(
-    two_projects, live_api, checkout,
-):
     context = _run_registered("SessionStart", checkout("gamma"), CODEX_SESSION_START, live_api)
     assert start_live.GLOBAL_ID in context
     assert start_live.ALPHA_ID not in context and start_live.BETA_ID not in context
 
 
-def test_codex_session_start_on_resume_injects_nothing(two_projects, live_api, checkout):
-    context = _run_registered(
-        "SessionStart", checkout("alpha"), {**CODEX_SESSION_START, "source": "resume"}, live_api)
-    assert context == ""
-
-
 # -- UserPromptSubmit: per-prompt resolution --------------------------------
 
 _PROMPT = {**CODEX_USER_PROMPT_SUBMIT, "prompt": "which endpoint does production serve traffic from?"}
-
-
-def test_codex_prompt_recall_delivers_the_projects_current_record(mem, live_api, checkout):
-    scenarios.seed_current(mem)
-    context = _run_registered("UserPromptSubmit", checkout("demo"), _PROMPT, live_api)
-    assert "decisions/endpoint-v2" in context
-    assert "Production serves traffic from endpoint bravo." in context
-    assert "endpoint alpha" not in context, "the replaced wording reached the session"
 
 
 def test_codex_prompt_recall_withholds_another_projects_record(mem, live_api, checkout):
@@ -162,5 +143,8 @@ def test_codex_prompt_recall_withholds_another_projects_record(mem, live_api, ch
     assert "decisions/endpoint-v2" not in context
     # Same store, same prompt, the record's own project: it is delivered there,
     # so its absence above is the scope's doing, not the ranking's.
+    # Delivered as the project's current record, not the wording it replaced.
     own = _run_registered("UserPromptSubmit", checkout("demo"), _PROMPT, live_api)
-    assert "endpoint bravo" in own, own
+    assert "decisions/endpoint-v2" in own, own
+    assert "Production serves traffic from endpoint bravo." in own, own
+    assert "endpoint alpha" not in own, "the replaced wording reached the session"

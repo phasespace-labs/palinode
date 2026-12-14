@@ -73,7 +73,7 @@ export default function palinode(pi: PiLike): void {
   pi.on("session_start", async (_event, ctx) => {
     if (!await automaticAllowed(cfg, "recall", process.cwd())) return;
     const sessionId = ctx.sessionManager?.getSessionId?.() ?? "";
-    const digest = await buildCoreDigest(cfg, fetch, process.cwd(), sessionId);
+    const digest = await buildCoreDigest(cfg, fetch, process.cwd(), sessionId, "pi");
     if (digest && await automaticAllowed(cfg, "recall", process.cwd())) {
       // nextTurn: queued for the next user prompt — does not interrupt,
       // does not trigger a turn. Session-start priming, Pi-shaped.

@@ -59,6 +59,9 @@ Display overrides (shown to a person; programs get the server default):
 | `where` | array of string |  |  |  | not sent when empty |
 | `include_inbox` | boolean |  |  |  | sent only when true |
 | `include_other_projects` | boolean |  |  |  | sent only when true |
+| `sort` | string | `default`, `recent` |  |  | not sent when `default` |
+| `since_days` | integer |  |  |  | sent when set |
+| `name` | string |  |  |  | not sent when empty |
 
 ### `read` — `/read`
 
@@ -88,10 +91,10 @@ Display overrides (shown to a person; programs get the server default):
 | `external_refs` | object |  |  |  | sent when set |
 | `source` | string |  |  |  | not sent when empty |
 | `update_policy` | string | `append`, `replace` |  |  | sent when set |
-| `sources` | array of object |  |  |  | sent when set |
+| `sources` | array of object |  |  |  | cli, api, plugin only |
 | `contradicts` | array of string |  |  |  | sent when set |
 | `backed_by` | array of string |  |  |  | sent when set |
-| `claims` | array of object |  |  |  | sent when set |
+| `claims` | array of object |  |  |  | cli, api, plugin only |
 
 Shorthands (a surface fills a required param from its own sugar):
 
@@ -100,7 +103,8 @@ Shorthands (a surface fills a required param from its own sugar):
 
 Surface limits (a param only some surfaces advertise):
 
-- `set_type` on cli, api, plugin only: The palinode_save MCP schema is at its size budget (tests/test_mcp_schema_size_budget.py), and this flag would breach it. Spending that headroom is a decision, not a schema edit, so MCP does not advertise it yet; a legacy file is typed from the CLI, REST or the plugin.
+- `set_type` on cli, api, plugin only: The palinode_save MCP schema is kept small: it loads in every session that loads the tool, and it has a size budget (tests/test_mcp_schema_size_budget.py). Adding a param to it is a decision, not a schema edit, so MCP does not advertise this flag; a legacy file is typed from the CLI, REST or the plugin.
+- `sources`, `claims` on cli, api, plugin only: Their nested schema loaded in every session that loads palinode_save, so MCP does not advertise them. They are set from the CLI (--cite, --claim), REST or the plugin, and read back with `palinode blame --claims`. An MCP call that still sends them is forwarded, not dropped.
 
 ### `session_end` — `/session-end`
 

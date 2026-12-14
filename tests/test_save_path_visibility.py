@@ -22,10 +22,7 @@ _REFUSED = [
 ]
 
 
-@pytest.mark.parametrize("chosen", _REFUSED)
-def test_api_refuses_before_creating_files_folders_or_index_rows(client, memory_dir, chosen):
-    response = _api_save(client, path=chosen)
-    assert response.status_code == 400, response.text
+def _nothing_created(memory_dir: Path) -> None:
     assert list(memory_dir.rglob("*.md")) == []
     assert not any(p.is_dir() for p in memory_dir.iterdir())
     with store.get_db() as db:
@@ -33,22 +30,32 @@ def test_api_refuses_before_creating_files_folders_or_index_rows(client, memory_
 
 
 @pytest.mark.parametrize("chosen", _REFUSED)
-def test_core_refuses_the_same_names(memory_dir, chosen):
+def test_api_and_core_refuse_before_creating_files_folders_or_index_rows(client, memory_dir, chosen):
+    response = _api_save(client, path=chosen)
+    assert response.status_code == 400, response.text
+    _nothing_created(memory_dir)
+
     with pytest.raises(SaveValidationError):
         save_memory(content="Quokka path boundary.", type="Insight", path=chosen)
+    _nothing_created(memory_dir)
 
 
-@pytest.mark.parametrize("chosen", ["Decisions/why.md", "insights/Keep.md", "team/.draft.md", "a/.b/x.md"])
-def test_mcp_refuses_the_same_names(mcp_via_api, memory_dir, chosen):
-    response = _mcp_save(path=chosen)
-    assert "path" in response.lower(), response
+#: One name per refusal above: a canonical folder's case, a slug save's case, a
+#: hidden file, a hidden folder.
+_REPRESENTATIVES = ["Decisions/why.md", "insights/Keep.md", "team/.draft.md", "a/.b/x.md"]
+
+
+def test_mcp_refuses_the_same_names(mcp_via_api, memory_dir):
+    for chosen in _REPRESENTATIVES:
+        response = _mcp_save(path=chosen)
+        assert "path" in response.lower(), (chosen, response)
     assert list(memory_dir.rglob("*.md")) == []
 
 
-@pytest.mark.parametrize("chosen", ["Decisions/why.md", "insights/Keep.md", "team/.draft.md", "a/.b/x.md"])
-def test_cli_refuses_the_same_names(cli_via_api, memory_dir, chosen):
-    response = _cli_save("--path", chosen)
-    assert response.exit_code != 0, response.output
+def test_cli_refuses_the_same_names(cli_via_api, memory_dir):
+    for chosen in _REPRESENTATIVES:
+        response = _cli_save("--path", chosen)
+        assert response.exit_code != 0, (chosen, response.output)
     assert list(memory_dir.rglob("*.md")) == []
 
 

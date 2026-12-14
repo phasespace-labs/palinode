@@ -12,13 +12,19 @@ the embedder are patched, matching the surrounding save-API test suites).
 """
 from __future__ import annotations
 
+import asyncio
+import importlib
+import json
 from unittest.mock import patch
 
+import httpx
 import pytest
 import yaml
+from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
-from palinode.api.server import app
+from palinode.api.server import SaveRequest, app
+from palinode.cli._api import PalinodeAPI
 from palinode.core.claims import (
     CLAIM_ID_HEX_LEN,
     ClaimError,
@@ -30,6 +36,7 @@ from palinode.core.claims import (
 )
 from palinode.core.config import config
 from palinode.core.lint import run_lint_pass
+from palinode.core.operations import SAVE
 from palinode.core.quote_verify import QuoteStatus, quote_hash
 
 client = TestClient(app)
@@ -587,3 +594,90 @@ def test_format_claims_resolution_omits_partial_marker_when_false():
         "span_partial": False,
     }])
     assert "(partial — no stored hash)" not in text
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Surfaces: REST and the CLI carry claims; MCP does not advertise them
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+_SRC_REL = "research/paper.md"
+_SRC_QUOTE = "the two models share the card"
+_CLAIM_TEXT = "the chat breaker trips on model eviction"
+
+
+def _citations() -> dict:
+    return {
+        "sources": [{"ref": _SRC_REL, "quote": _SRC_QUOTE}],
+        "claims": [{"text": _CLAIM_TEXT, "source_id": _SRC_REL,
+                    "span": {"quote": _SRC_QUOTE}}],
+    }
+
+
+def _blame_claims_via_cli(rel: str) -> dict:
+    """Run ``palinode blame --claims`` with its API client relayed to the app."""
+    def relay(request: httpx.Request) -> httpx.Response:
+        answer = client.request(request.method, request.url.path,
+                                params=dict(request.url.params), content=request.content)
+        return httpx.Response(answer.status_code, content=answer.content,
+                              headers={"content-type": "application/json"})
+
+    git_cli = importlib.import_module("palinode.cli.git")
+    http = httpx.Client(transport=httpx.MockTransport(relay), base_url="http://test")
+    try:
+        with patch.object(git_cli, "api_client", PalinodeAPI(client=http)):
+            result = CliRunner().invoke(git_cli.blame, [rel, "--claims"])
+    finally:
+        http.close()
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def test_cli_blame_claims_resolves_a_rest_saved_record(mock_memory_dir):
+    """A record saved through REST /save reads back through ``blame --claims``."""
+    _seed_source(mock_memory_dir, _SRC_REL, f"intro {_SRC_QUOTE} outro")
+    res = _save({"content": "claim body", "type": "Decision", "slug": "breaker",
+                 **_citations()})
+    assert res.status_code == 200, res.text
+
+    data = _blame_claims_via_cli("decisions/breaker.md")
+
+    [claim] = data["claims"]
+    assert claim["text"] == _CLAIM_TEXT
+    assert claim["span_status"] == QuoteStatus.OK.value
+    assert claim["source_declared"] is True
+
+
+def test_mcp_save_schema_does_not_advertise_claims_or_sources():
+    """Kept off the MCP schema on purpose; REST, the CLI and the plugin keep them."""
+    mcp = importlib.import_module("palinode.mcp")
+    save_tool = next(t for t in mcp._all_tools() if t.name == "palinode_save")
+    props = save_tool.input_schema["properties"]
+    assert "claims" not in props and "sources" not in props
+    for name in ("claims", "sources"):
+        param = next(p for p in SAVE.params if p.name == name)
+        assert param.surfaces == ("cli", "api", "plugin"), param.surfaces
+        assert param.surfaces_reason, f"{name}: a surface limit says why"
+        assert name in SaveRequest.model_fields, f"REST /save lost {name}"
+
+
+def test_mcp_save_forwards_claims_and_sources_a_stale_client_sends(mock_memory_dir, monkeypatch):
+    """A client on an older cached schema may still send them: they are saved, not dropped."""
+    mcp = importlib.import_module("palinode.mcp")
+
+    async def post(path, json=None, timeout=30.0):
+        return client.post(path, json=json)
+
+    monkeypatch.setattr(mcp, "_post", post)
+    _seed_source(mock_memory_dir, _SRC_REL, f"intro {_SRC_QUOTE} outro")
+    with patch("palinode.core.store.scan_memory_content", return_value=(True, "OK")), \
+         patch("palinode.core.embedder.embed", return_value=_FAKE_VECTOR):
+        text = asyncio.run(mcp._dispatch_tool("palinode_save", {
+            "content": "claim body", "type": "Decision", "slug": "stale-client",
+            **_citations(),
+        }))[0].text
+
+    assert text.startswith("Saved to"), text
+    fm = _frontmatter(str(mock_memory_dir / "decisions" / "stale-client.md"))
+    assert fm["sources"][0]["ref"] == _SRC_REL
+    assert fm["claims"][0]["text"] == _CLAIM_TEXT

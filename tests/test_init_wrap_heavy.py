@@ -201,20 +201,16 @@ def test_heavy_push_step_lists_and_can_stop_before_pushing():
 # Default (light) scaffold — unchanged behaviour, no wrap-policy line
 # ---------------------------------------------------------------------------
 
-def test_default_scaffolds_light_wrap(tmp_path: Path):
-    """Default init writes the light wrap.md (no merge step)."""
+def test_default_scaffolds_light_wrap_without_a_wrap_policy_line(tmp_path: Path):
+    """Default init writes the light wrap.md and no wrap-policy line in CLAUDE.md.
+
+    The light body's content (Step 0, palinode_push, no merge step) is pinned
+    in test_cli_init.py.
+    """
     result = run_init(tmp_path)
     assert result.exit_code == 0, result.output
     wrap = (tmp_path / ".claude" / "commands" / "wrap.md").read_text()
-    assert "Step 1 — Merge" not in wrap
-    assert "palinode_push" in wrap
-    # The light wrap carries the Step 0 git courtesy pre-flight.
-    assert "Step 0" in wrap
-
-
-def test_default_does_not_add_wrap_policy_to_claude_md(tmp_path: Path):
-    """Light (default) must NOT add a wrap-policy line to CLAUDE.md."""
-    run_init(tmp_path)
+    assert wrap == WRAP_COMMAND_BODY
     claude_md = (tmp_path / ".claude" / "CLAUDE.md").read_text()
     assert "wrap-policy" not in claude_md
 

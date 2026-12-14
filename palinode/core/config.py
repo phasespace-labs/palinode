@@ -48,6 +48,25 @@ def validate_tool_surface(value: str, source: str = "tool_surface") -> ToolSurfa
     return "full"
 
 
+def parse_read_only_flag(value: str) -> bool:
+    """``PALINODE_MCP_READ_ONLY`` as a bool, failing closed.
+
+    ``1/true/yes/on`` and ``0/false/no/off`` mean what they say. Anything else
+    is logged and read as *on*: a typo in a flag whose job is to stop writes
+    must not leave writes allowed.
+    """
+    flag = value.strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
+        return True
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    _logger.warning(
+        "malformed read-only flag; read-only mode is ON var=PALINODE_MCP_READ_ONLY value=%r",
+        value,
+    )
+    return True
+
+
 def _expand_path(path_str: str) -> str:
     """Expand ~ and normalizes path."""
     return os.path.expanduser(path_str)
@@ -383,14 +402,15 @@ class SearchConfig:
     retrieval_mode: Literal["hybrid", "lexical"] = "hybrid"
     hybrid_enabled: bool = True
     dedup_score_gap: float = 0.2
-    # How many chunks from ONE source file may occupy the delivered slate while
-    # chunks from other files are still competitive. Overflow is not discarded:
-    # it is deferred to the back of the queue and still delivered when the
-    # slate would otherwise come back short, so the cap changes *which* results
-    # fill the slate, never how many. ``0`` = unlimited, the pre-0.22
-    # behaviour, where ``dedup_score_gap`` alone let one file take 3 of 5 slots
-    # on a small slate (the post-fusion scores it compares are rank-derived, so
-    # adjacent ranks sit far inside the gap and nothing is suppressed).
+    # How many sections of ONE source file a result list may carry. The file's
+    # other matching sections are folded into its best one, which says how
+    # many under ``more_sections`` (``ranker.fold_sections``), so the default
+    # of 1 means one hit per file and ``limit`` counts files. Folded sections
+    # are no longer backfilled into a short slate: that put one file in the
+    # list several times. ``0`` = unlimited, the pre-0.22 behaviour, where
+    # ``dedup_score_gap`` alone let one file take 3 of 5 slots on a small
+    # slate (the post-fusion scores it compares are rank-derived, so adjacent
+    # ranks sit far inside the gap and nothing is suppressed).
     #
     # 1 rather than 2 because the rig measured 1 better on every counted
     # outcome (bench/relevance, corpus v1, question set v1, keyword arm, 62
@@ -790,9 +810,10 @@ class ContextConfig:
     ``MAX_LINE_CHARS`` plus headings — so a normal digest is unaffected and an
     accreting core set is caught instead of quietly crowding the window.
     ``recall_max_chars = 3000`` (~750 tokens) matches the per-turn ceiling the
-    shipped harness plugin already applies (``PALINODE_HOOK_RECALL_MAX_CHARS``),
-    so the server-side budget agrees with the client-side one rather than
-    fighting it.
+    Pi and Cline plugin core applies (``PALINODE_HOOK_RECALL_MAX_CHARS``), so
+    the server-side budget agrees with the client-side one rather than
+    fighting it. The Claude Code and Codex hook asks for less (1800 by
+    default) and gets the compact rendering, which fits inside it.
     """
     enabled: bool = True
     boost: float = 1.5              # Multiplier for context-matching results (1.0 = disabled)
@@ -803,6 +824,12 @@ class ContextConfig:
     #: palinode prime.
     injection_max_chars: int = 6000
     injection_max_tokens: int = 1500
+    #: Per-client session-start budgets, keyed by the client name a caller
+    #: sends to /context/prime (``claude-code``, ``codex``, ``cursor``,
+    #: ``agy``, ``pi``, ``cline`` …). An entry may set ``max_chars``
+    #: and/or ``max_tokens``; a key it leaves out keeps the shared value
+    #: above, and a client with no entry uses the shared values.
+    injection_by_client: dict[str, dict[str, int]] = field(default_factory=dict)
     #: Per-turn recall block (the harness recall hook's payload).
     recall_max_chars: int = 3000
     recall_max_tokens: int = 750
@@ -920,7 +947,18 @@ class CompactionConfig:
 class Config:
     """Global configuration model mapping all schema structures format maps formats outputs."""
     memory_dir: str = "~/palinode"
-    tool_surface: ToolSurface = "full"
+    #: The MCP tool surface this server serves. ``core`` (the default) is the
+    #: twelve hot-path tools; ``full`` is every tool. A tool outside the
+    #: surface is refused, not just hidden. ``PALINODE_MCP_SURFACE``
+    #: overrides it, and an HTTP client may narrow it per request (never
+    #: widen it) with the ``X-Palinode-Surface`` header.
+    tool_surface: ToolSurface = "core"
+    #: Read-only MCP mode. The MCP server lists and runs only the tools
+    #: annotated read-only, which change no memory, and refuses the rest. For a
+    #: bot or any client that should read memory and never write it: run it a
+    #: separate MCP instance with this set. ``PALINODE_MCP_READ_ONLY`` overrides
+    #: it, and a malformed value there turns read-only mode on, not off.
+    mcp_read_only: bool = False
     # Sentinel `None` means "default to memory_dir/.palinode.db, tracking
     # PALINODE_DIR overrides at load time". See __post_init__ + load_config.
     # An explicit string (e.g. from palinode.config.yaml) is taken at face value.
@@ -1118,6 +1156,8 @@ def load_config() -> Config:
         cfg.tool_surface = validate_tool_surface(
             os.environ["PALINODE_MCP_SURFACE"], "PALINODE_MCP_SURFACE"
         )
+    if "PALINODE_MCP_READ_ONLY" in os.environ:
+        cfg.mcp_read_only = parse_read_only_flag(os.environ["PALINODE_MCP_READ_ONLY"])
     if "PALINODE_ORG" in os.environ:
         cfg.scope.org = os.environ["PALINODE_ORG"]
     if "PALINODE_MEMBER" in os.environ:

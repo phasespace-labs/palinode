@@ -186,6 +186,8 @@ paid once a session, the recall block on every message:
 context:
   injection_max_chars: 6000    # session-start digest (/context/prime,
   injection_max_tokens: 1500   # palinode_session_init, palinode prime)
+  injection_by_client:         # optional per-client session-start budgets,
+    codex: {max_chars: 3000}   # keyed by the client name the hook sends
   recall_max_chars: 3000       # per-turn recall block
   recall_max_tokens: 750
   core_gist_max_chars: 1500    # `palinode lint` flags core memories above this;

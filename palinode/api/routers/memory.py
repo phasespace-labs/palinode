@@ -8,11 +8,14 @@ from pydantic import BaseModel, Field
 from palinode.core import store
 from palinode.core.agent_directed import read_notice, withhold_agent_directed
 from palinode.core.config import config
-from palinode.core.defaults import LIST_OTHER_PROJECTS_WITHHELD_HEADER
+from palinode.core.defaults import (
+    LIST_OTHER_PROJECTS_WITHHELD_HEADER,
+    LIST_UNDATED_WITHHELD_HEADER,
+)
 from palinode.core.capture_policy import (
     automatic_note_processing_allowed, resolve_processing_policy,
 )
-from palinode.core.operations import CATEGORIES, MEMORY_TYPES, TIERS
+from palinode.core.operations import CATEGORIES, LIST_SORTS, MEMORY_TYPES, TIERS
 from palinode.core.tiers import apply_tier
 from palinode.core.parser import VALID_EPISTEMICS, VALID_UPDATE_POLICIES
 from palinode.core.scope import (
@@ -355,6 +358,10 @@ def collect_memory_files(
     include_retired_core: bool = False,
     where: list[tuple[str, str]] | None = None,
     other_projects: set[str] | None = None,
+    sort: str | None = None,
+    since_days: int | None = None,
+    name: str | None = None,
+    undated: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Enumerate memory files as /list-shaped rows, newest first.
 
@@ -411,9 +418,26 @@ def collect_memory_files(
     say how many were withheld. With ``include_other_projects`` on the chain
     such a record is kept and its row names its own projects under
     ``other_project``, the key an opted-in search row carries.
+
+    ``name`` keeps the files whose name (with or without ``.md``) matches the
+    glob. ``since_days`` is search's date window over search's stamp
+    (:func:`palinode.core.ranker.window_stamp`: ``last_updated``, else
+    ``created_at``): a record older than now less N days is dropped, and an
+    undated one is dropped too, its path collected in ``undated`` so the
+    caller can say how many. ``sort="recent"`` orders by that stamp, newest
+    first; undated records follow every dated one, newest mtime first among
+    themselves, and the path breaks any tie. Any other ``sort`` keeps the
+    classic order below.
     """
+    import fnmatch
     import glob
     from palinode.core import parser
+    from palinode.core.ranker import parse_iso_utc, since_days_after, window_stamp
+
+    cutoff = parse_iso_utc(since_days_after(since_days))
+    recent = sort == "recent"
+    # The sort key of each kept row, by path: (dated, stamp, mtime).
+    order: dict[str, tuple[int, float, float]] = {}
 
     results = []
     base_dir = _memory_base_dir()
@@ -437,6 +461,12 @@ def collect_memory_files(
             continue
 
         if category and parts[0] != category:
+            continue
+
+        if name and not (
+            fnmatch.fnmatchcase(parts[-1], name)
+            or fnmatch.fnmatchcase(parts[-1].removesuffix(".md"), name)
+        ):
             continue
 
         try:
@@ -465,11 +495,25 @@ def collect_memory_files(
                 if not (include_retired_core and core_retired_reason):
                     continue
 
+            stamp = parse_iso_utc(window_stamp(metadata))
+            # Outside the window before the choke point, so a record from
+            # another project that the window excludes is not counted as
+            # withheld by isolation.
+            if cutoff is not None and stamp is not None and stamp < cutoff:
+                continue
+
             if not is_visible(scope_chain, filepath, metadata=metadata):
                 if other_projects is not None and withheld_as_other_project(
                     scope_chain, filepath, metadata=metadata,
                 ):
                     other_projects.add(rel_path)
+                continue
+
+            # Counted only once visible: an undated private record is no
+            # business of this listing's reader.
+            if cutoff is not None and stamp is None:
+                if undated is not None:
+                    undated.add(rel_path)
                 continue
 
             raw_scope = metadata.get("scope")
@@ -500,9 +544,22 @@ def collect_memory_files(
                 foreign = other_project_refs(scope_chain, filepath, metadata=metadata)
                 if foreign:
                     row["other_project"] = foreign
+            if recent:
+                order[rel_path] = (
+                    (1, stamp.timestamp(), 0.0) if stamp is not None
+                    else (0, 0.0, os.path.getmtime(filepath))
+                )
             results.append(row)
         except Exception:
             pass
+
+    if recent:
+        def _newest_first(r: dict[str, Any]) -> tuple[int, float, float, str]:
+            dated, ts, mtime = order[r["file"]]
+            return (-dated, -ts, -mtime, r["file"])
+
+        results.sort(key=_newest_first)
+        return results
 
     # Sort newest first so listing surfaces recent activity.
     # `last_updated` may be a string (typical) or a datetime (yaml auto-converts
@@ -522,6 +579,9 @@ def list_api(
     include_inbox: bool = False,
     project: str | None = None,
     include_other_projects: bool = False,
+    sort: Literal[*LIST_SORTS] | None = None,
+    since_days: int | None = None,
+    name: str | None = None,
     response: Response = None,
 ) -> list[dict[str, Any]]:
     """Browse memories, newest first.
@@ -547,6 +607,11 @@ def list_api(
 
     ``where`` keeps the records whose frontmatter matches every ``key=value``
     entry; ``include_inbox`` lists ``inbox/``, where ActionItems are saved.
+
+    ``sort=recent`` orders strictly newest first by ``last_updated``, else
+    ``created_at``; ``since_days`` keeps the last N days by the same stamp,
+    and counts the undated records it left out in the
+    ``X-Palinode-Undated-Withheld`` header; ``name`` is a file-name glob.
     """
     from palinode.core.scope import search_scope_chain
 
@@ -558,6 +623,7 @@ def list_api(
                 context=scope.context, include_other_projects=include_other_projects,
             )
     withheld: set[str] = set()
+    undated: set[str] = set()
     rows = collect_memory_files(
         category=category,
         core_only=core_only,
@@ -566,9 +632,15 @@ def list_api(
         skip_dirs=(SKIP_FOR_LISTING - {"inbox"}) if include_inbox else None,
         where=parse_where(where),
         other_projects=withheld,
+        sort=sort,
+        since_days=since_days,
+        name=name,
+        undated=undated,
     )
     if chain is not None and response is not None:
         response.headers[LIST_OTHER_PROJECTS_WITHHELD_HEADER] = str(len(withheld))
+    if since_days and since_days > 0 and response is not None:
+        response.headers[LIST_UNDATED_WITHHELD_HEADER] = str(len(undated))
     return rows
 
 

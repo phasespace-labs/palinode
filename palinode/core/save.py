@@ -40,6 +40,13 @@ import yaml
 
 from palinode.core import git_tools, store
 from palinode.core.config import config
+from palinode.core.context_prime import COMPACTION_CHECKPOINT_SOURCE
+from palinode.core.credentials import (
+    credential_refusal,
+    describe_findings,
+    finding_rows,
+    redact_credentials,
+)
 from palinode.core.core_admission import (
     default_core_expiry,
     gist_overage,
@@ -494,6 +501,62 @@ def _stamp_core_expiry(frontmatter_dict: dict[str, Any], *, now_iso: str) -> str
     return stamped
 
 
+#: Sources whose saves are automatic captures: nobody is there to read a
+#: refusal, so a credential value is redacted instead. The PostCompact hook's
+#: checkpoint is the one automatic writer of ``/save``. A caller that claims
+#: this source gets redaction, not a pass: the value is still not written.
+_AUTOMATIC_SAVE_SOURCES = frozenset({COMPACTION_CHECKPOINT_SOURCE})
+
+
+def _redact_strings(value: Any, field: str, found: list) -> Any:
+    """``value`` with every string in it redacted, findings appended to ``found``."""
+    if isinstance(value, str):
+        redacted, findings = redact_credentials(value)
+        found.extend((field, finding) for finding in findings)
+        return redacted
+    if isinstance(value, dict):
+        return {k: _redact_strings(v, f"{field}.{k}", found) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_strings(v, f"{field}[{i}]", found) for i, v in enumerate(value)]
+    return value
+
+
+def _screen_credentials(
+    *, automatic: bool, content: str, title: str | None, metadata: Any,
+    anchors: dict[str, Any],
+) -> tuple[str, str | None, Any, list]:
+    """Refuse or redact credential values before anything is derived from the text.
+
+    Runs before the slug is derived from the first line, so a value cannot
+    reach a file name either. ``content``, ``title`` and ``metadata`` are what
+    an automatic capture's redaction rewrites. ``anchors`` (``sources``,
+    ``claims``, ``external_refs``) are refused in both modes: a quote anchor's
+    hash covers its text, so redacting the quote would break the anchor.
+
+    Returns the screened ``content``, ``title`` and ``metadata`` and the
+    ``(field, finding)`` pairs redacted. Raises :class:`SaveValidationError`
+    for an explicit save holding a value; the message names the kind and
+    position only.
+    """
+    anchor_found: list = []
+    for name, value in anchors.items():
+        _redact_strings(value, name, anchor_found)
+    found: list = []
+    screened = (
+        _redact_strings(content, "content", found),
+        _redact_strings(title, "title", found),
+        _redact_strings(metadata, "metadata", found),
+    )
+    if anchor_found or (found and not automatic):
+        refusal = credential_refusal(anchor_found + found)
+        logger.warning("save refused: %s", refusal)
+        raise SaveValidationError(refusal)
+    if not found:
+        return content, title, metadata, []
+    logger.warning("automatic capture: redacted %s", describe_findings(found))
+    return (*screened, found)
+
+
 def save_memory(
     *,
     content: str,
@@ -591,14 +654,17 @@ def save_memory(
         ``git_committed`` — plus ``git_error`` (why the auto-commit did not
         land: not a repo, missing identity, lock held), ``index_error``,
         ``description_pending``, ``summary_pending``, ``core_expires_at_stamped``,
-        ``write_time_check`` and ``forget`` when they apply.
+        ``credentials_redacted``, ``write_time_check`` and ``forget`` when they apply.
 
     Raises:
         SaveValidationError: any input rejection — malformed envelope, unknown
             ``update_policy``/``status``/``visibility``/``epistemic``, a failed
             security scan, bad TTL, a malformed source/link/claim anchor, or a
-            core save that core admission refuses, or an entity on the
-            placeholder list (:mod:`palinode.core.placeholder_refs`).
+            core save that core admission refuses, an entity on the
+            placeholder list (:mod:`palinode.core.placeholder_refs`), or a
+            credential value in an explicit save (:mod:`palinode.core.credentials`;
+            an automatic capture's values are redacted and listed in
+            ``credentials_redacted`` instead).
     """
     # Fail loud BEFORE any write: an envelope indexed as memory is silent
     # corruption. No fallback file is needed on this path the way session-end
@@ -622,6 +688,16 @@ def save_memory(
     if complaint:
         logger.warning("save rejected: %s", complaint)
         raise SaveValidationError(complaint)
+
+    # Memory is committed to git and may be pushed: a credential value is
+    # refused, or redacted when the save is an automatic capture.
+    content, title, metadata, credentials_redacted = _screen_credentials(
+        automatic=(source or default_source()) in _AUTOMATIC_SAVE_SOURCES,
+        content=content,
+        title=title,
+        metadata=metadata,
+        anchors={"sources": sources, "claims": claims, "external_refs": external_refs},
+    )
 
     save_path: str | None = None
     if path is not None:
@@ -1350,6 +1426,8 @@ def save_memory(
         result["summary_pending"] = True
     if core_expires_at_stamped:
         result["core_expires_at_stamped"] = core_expires_at_stamped
+    if credentials_redacted:
+        result["credentials_redacted"] = finding_rows(credentials_redacted)
 
     # Tier 2a (ADR-004): schedule write-time contradiction check.
     # Always safe to call — returns None immediately if disabled in config.

@@ -252,10 +252,7 @@ def test_global_force_overwrites_workspace_json(tmp_path: Path):
 
 def test_force_obsidian_implies_obsidian(tmp_path: Path):
     """--force-obsidian without --obsidian must still scaffold the vault."""
-    # First create a partial install then use force-obsidian without the --obsidian flag
-    run_init(tmp_path, "--obsidian")
-    (tmp_path / ".obsidian" / "app.json").write_text('{"corrupted": true}')
-
+    # A fresh directory: overwriting an existing scaffold is the test above.
     # No explicit --obsidian, but --force-obsidian implies it
     result = run_init(tmp_path, "--force-obsidian")
     assert result.exit_code == 0, result.output

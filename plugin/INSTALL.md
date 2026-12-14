@@ -63,6 +63,16 @@ You can also ask the agent directly:
 
 A working install will quote the `<palinode-memory profile="...">` block contents. A misconfigured one will say it received nothing.
 
+### Session-start injection
+
+On turn 1, on the first turn after compaction, and every 200 turns as a fallback, the plugin calls `POST /context/prime` with the workspace directory, the OpenClaw session id, `client: "openclaw"` and `max_chars`. The server resolves the project from the workspace directory and renders the session-start text: recent snapshots, core memories, projects, recent decisions and open action items, each a one-line pointer under the line saying recalled memory is data, not instructions. The plugin injects that `text` unchanged inside `<palinode-memory>`, and the turn log reads `prime text`.
+
+- `max_chars` is the profile's `coreBudget` (`recallProfileConfig.coreBudget` overrides it), lowered to fit inside `totalBudget` with the wrapper, so the total-budget clip never cuts a server-rendered row. The server's `context.injection_by_client.openclaw` entry can lower the budget further; `max_chars` never raises it.
+- An empty `text` means the server has nothing for this session, and nothing is injected.
+- A refused or failed prime (recall paused, API unreachable) injects no core memory; semantic, associative and trigger recall still run.
+- An older server that sends no `text`, or has no `/context/prime`, gets the previous rendering: core files from `GET /list?core_only=true`, read in full up to `coreMaxCharsPerFile` and `coreBudget`. The turn log reads `FULL core`.
+- `midTurnMode: summary` and `midTurnMode: full` still read core files through `/list` on the turns in between. Profiles without the `core` source (`monitoring`, `investigation`, `minimal`, `off`) do not call prime.
+
 ### 3. Verify tool availability
 
 Ask the agent to call `palinode_status`. It should return file counts and index health from your Palinode server. A `tool not found` error means the plugin did not register, not a hook issue — check that the plugin loaded at all (look for the `registered` log line).
@@ -77,7 +87,7 @@ These live under `plugins.entries.openclaw-palinode.config`. The `config` and `h
 | `palinodeDir` | `~/palinode` | Path to your Palinode memory directory |
 | `autoRecall` | `true` | Inject core memory + semantic recall before each agent turn |
 | `autoCapture` | `false` | Opt in to bounded transcript capture through the API at agent end and reset |
-| `midTurnMode` | `none` | Core-memory injection on turns after the first: `none` (skip), `summary` (one line per core file), `full` (whole files) |
+| `midTurnMode` | `none` | Core-memory injection on turns after the first: `none` (skip), `summary` (one line per core file), `full` (whole files). Session-start turns use `/context/prime` (see above) |
 | `recallProfile` | `coding` | Named recall preset: `coding`, `monitoring`, `investigation`, `writing`, `conversation`, `minimal`, `off` |
 | `recallProfileConfig` | — | Per-field overrides on top of the named preset |
 | `promptsDir` | `specs/prompts` | Path to extraction prompts, relative to `palinodeDir` |

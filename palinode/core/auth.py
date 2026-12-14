@@ -72,6 +72,34 @@ def load_api_token() -> str | None:
     return None
 
 
+def load_mcp_client_token() -> str | None:
+    """The token that gates an HTTP MCP server's ``/mcp/``, when it has its own.
+
+    ``PALINODE_MCP_CLIENT_TOKEN`` (or ``PALINODE_MCP_CLIENT_TOKEN_FILE``), with
+    the same rules as :func:`load_api_token`. Unset: ``/mcp/`` is gated by
+    ``PALINODE_API_TOKEN``, as before. A separate client token is what makes a
+    read-only MCP instance a boundary. The bot holds only that instance's
+    client token, so it cannot open the read-write instance or call the API,
+    which keep ``PALINODE_API_TOKEN``.
+    """
+    env_tok = os.environ.get("PALINODE_MCP_CLIENT_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    file_path = os.environ.get("PALINODE_MCP_CLIENT_TOKEN_FILE", "").strip()
+    if file_path:
+        try:
+            return Path(file_path).read_text(encoding="utf-8").strip() or None
+        except OSError:
+            # Fail closed: an unreadable client-token file must not fall back
+            # to the API token and hand the bot the operator's credential.
+            logger.error(
+                "PALINODE_MCP_CLIENT_TOKEN_FILE set but unreadable; "
+                "the MCP HTTP server will not start"
+            )
+            raise SystemExit(1)
+    return None
+
+
 def load_embedding_api_key() -> str | None:
     """Return the embedding API key, or ``None`` if unconfigured.
 

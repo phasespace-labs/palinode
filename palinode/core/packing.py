@@ -367,6 +367,8 @@ def budget_from_config(
     *,
     reserved_chars: int = 0,
     reserved_tokens: int = 0,
+    client: str | None = None,
+    max_chars_cap: int | None = None,
 ) -> Budget:
     """The configured :class:`Budget` for an injection surface.
 
@@ -374,6 +376,13 @@ def budget_from_config(
     (session-start core injection: ``/context/prime``, ``palinode_session_init``,
     ``palinode prime``); ``per_turn`` reads ``context.recall_max_chars`` /
     ``recall_max_tokens`` (the per-message recall block).
+
+    For ``startup``, *client* selects that client's entry in
+    ``context.injection_by_client``, which overrides the shared values key by
+    key. *max_chars_cap* is the caller's own ceiling (a hook's
+    ``PALINODE_HOOK_INJECT_MAX_CHARS``): it can lower the character budget,
+    never raise it, so the server packs to the size the client will accept
+    instead of the client cutting a rendered row in half.
     """
     from palinode.core.config import config
 
@@ -383,8 +392,13 @@ def budget_from_config(
     elif surface == SURFACE_STARTUP:
         max_chars = config.context.injection_max_chars
         max_tokens = config.context.injection_max_tokens
+        entry = (config.context.injection_by_client or {}).get(client or "") or {}
+        max_chars = int(entry.get("max_chars", max_chars))
+        max_tokens = int(entry.get("max_tokens", max_tokens))
     else:
         raise ValueError(f"unknown injection surface: {surface!r}")
+    if max_chars_cap is not None and max_chars_cap > 0:
+        max_chars = min(max_chars, max_chars_cap) if max_chars > 0 else max_chars_cap
     return Budget(
         max_chars=max_chars,
         max_tokens=max_tokens,

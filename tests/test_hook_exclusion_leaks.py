@@ -11,6 +11,7 @@ import pytest
 from palinode.hooks import script as _hook_script
 from palinode.core.capture_policy import update_capture_policy
 from palinode.core.config import config
+from tests._hook_helpers import STUB_POLICY_CHECK, policy_check_server
 
 HOOK_SCRIPT = _hook_script("palinode-session-end.sh")
 POST_COMPACT_HOOK_SCRIPT = _hook_script("palinode-post-compact.sh")
@@ -19,15 +20,23 @@ SECRET = "sk-ant-THISISAHARMLESSNEGATIVEFIXTURE0123456789"
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(scope="module")
+def policy_port():
+    with policy_check_server() as port:
+        yield port
+
+
+# The examples/hooks/ copies are not run here: test_packaged_hook_scripts.py
+# pins them identical to these packaged scripts.
 @pytest.mark.parametrize("event,script", [
     ("SessionEnd", HOOK_SCRIPT), ("PostCompact", POST_COMPACT_HOOK_SCRIPT),
-    ("SessionEnd", (ROOT / "examples/hooks/palinode-session-end.sh").read_text()),
-    ("PostCompact", (ROOT / "examples/hooks/palinode-post-compact.sh").read_text()),
-], ids=["installed-floor", "installed-checkpoint", "example-floor", "example-checkpoint"])
+], ids=["installed-floor", "installed-checkpoint"])
 @pytest.mark.parametrize("scope", ["project", "path", "source-path", "allowed"])
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
-def test_capture_hooks_do_not_emit_excluded_content(tmp_path, monkeypatch, event, script, scope, dry_run, client):
+def test_capture_hooks_do_not_emit_excluded_content(
+    tmp_path, monkeypatch, policy_port, event, script, scope, dry_run, client,
+):
     if client == "codex" and event != "SessionEnd":
         pytest.skip("Codex registers the shared session-end floor only (palinode init --codex-hook)")
     memory = tmp_path / "store"
@@ -62,10 +71,11 @@ def test_capture_hooks_do_not_emit_excluded_content(tmp_path, monkeypatch, event
     stub.mkdir()
     # The only intercepted boundary is curl: run the actual policy evaluator
     # against the persisted controls before returning its response to bash.
-    (stub / "curl").write_text(f"#!{sys.executable}\n" + '''
+    # The stub asks this process's evaluator (policy_check_server) rather than
+    # importing palinode on every call.
+    (stub / "curl").write_text(f"#!{sys.executable} -IS\n" + STUB_POLICY_CHECK + '''
 import json, os, sys
 from pathlib import Path
-from palinode.core.capture_policy import evaluate_capture_policy
 args = sys.argv[1:]
 url = next(a for a in args if a.startswith("http"))
 flag = next((f for f in ("-d", "--data-binary") if f in args), None)
@@ -76,7 +86,7 @@ root = Path(os.environ["STUB_DIR"])
 with (root / "requests.jsonl").open("a") as out:
     out.write(json.dumps({"url": url, "body": data}) + "\\n")
 if url.endswith("/controls/check"):
-    result = evaluate_capture_policy(**json.loads(data)).public()
+    result = check_policy(data)
     with (root / "decisions.jsonl").open("a") as out:
         out.write(json.dumps(result) + "\\n")
     print(json.dumps(result))
@@ -93,7 +103,8 @@ else:
     env = {"PATH": f"{stub}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
            "HOME": str(tmp_path), "TMPDIR": str(tmp_path), "STUB_DIR": str(stub),
            "PYTHONPATH": str(ROOT), "PALINODE_DIR": str(memory),
-           "PALINODE_PROJECT": "private-project", "PALINODE_HOOK_DRYRUN": str(int(dry_run))}
+           "PALINODE_PROJECT": "private-project", "PALINODE_HOOK_DRYRUN": str(int(dry_run)),
+           "STUB_POLICY_PORT": str(policy_port)}
     payload = {"session_id": "fixture-session", "cwd": str(workspace),
                "transcript_path": str(transcript), "reason": "other",
                "hook_event_name": event, "compact_summary": SECRET, "trigger": "auto"}

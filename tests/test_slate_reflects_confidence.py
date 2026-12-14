@@ -10,11 +10,10 @@ Two bounds, both applied in the one ranker every surface reaches through
     ``top_k`` results — four of them padding. ``0.0`` restores that.
 
 ``search.max_chunks_per_file``
-    How many chunks of one file may occupy the slate ahead of other files'
-    competitive chunks. Overflow is deferred, never dropped: it still fills a
-    slate that would otherwise come back short, so the cap changes which
-    results are delivered and never how many. ``0`` restores the old
-    unlimited behaviour.
+    How many sections of one file a slate may carry. The file's other
+    matching sections are folded into its best hit (``more_sections``), so
+    the default of 1 is one hit per file and ``top_k`` counts files. ``0``
+    restores the old unlimited behaviour.
 
 Neither is an abstention floor. Both are relative to the best candidate in
 the same result set, so the top result always survives and no query is
@@ -109,34 +108,40 @@ class TestTrailingCutoff:
 class TestPerFileCap:
     def test_one_file_cannot_take_the_slate_from_competitive_files(self):
         # Uncapped, `big` would take the first three of five slots. Capped, it
-        # takes the first — and its next chunk appears only behind every other
-        # file, as backfill for a slate that would otherwise be short.
+        # takes the first, and its other sections are folded into that hit.
         rows = [
             _fts("big", 0.44, "s1"), _fts("big", 0.43, "s2"), _fts("big", 0.42, "s3"),
             _fts("other-a", 0.41), _fts("other-b", 0.40), _fts("other-c", 0.39),
         ]
         assert _rank(rows) == [
-            "big-s1", "other-a-root", "other-b-root", "other-c-root", "big-s2",
+            "big-s1", "other-a-root", "other-b-root", "other-c-root",
         ]
 
-    def test_the_cap_does_not_shrink_what_is_delivered(self, monkeypatch):
+    def test_folded_sections_ride_on_the_kept_hit(self):
         rows = [
             _fts("big", 0.44, "s1"), _fts("big", 0.43, "s2"), _fts("big", 0.42, "s3"),
-            _fts("other-a", 0.41), _fts("other-b", 0.40), _fts("other-c", 0.39),
+            _fts("other-a", 0.41),
         ]
-        capped = _rank(rows)
-        monkeypatch.setattr(config.search, "max_chunks_per_file", 0)
-        assert len(capped) == len(_rank(rows))
+        merged = ranker.rank_hybrid(
+            [], rows, top_k=5, threshold=0.0, hybrid_weight=1.0, priority_weight=0.0,
+            fts_threshold=config.search.lexical_fts_threshold,
+        )
+        big = merged[0]
+        assert big["id"] == "big-s1"
+        assert big["more_sections"] == 2
+        assert big["more_section_headings"] == ["s2", "s3"]
+        assert "more_sections" not in merged[1]
 
-    def test_capped_chunks_still_fill_a_slate_that_would_be_short(self):
-        # Nothing else competitive: the cap defers, it does not discard, so the
-        # caller is not handed a shorter slate than the evidence supports.
+    def test_a_file_alone_is_one_hit(self):
+        # Nothing else competitive: the file is delivered once, not three
+        # times, and says it has more.
         rows = [_fts("big", 0.44, "s1"), _fts("big", 0.43, "s2"), _fts("big", 0.42, "s3")]
-        assert _rank(rows) == ["big-s1", "big-s2", "big-s3"]
+        assert _rank(rows) == ["big-s1"]
 
-    def test_backfill_respects_the_limit(self):
+    def test_the_limit_counts_files(self):
         rows = [_fts("big", 0.44 - i * 0.01, f"s{i}") for i in range(8)]
-        assert len(_rank(rows, top_k=5)) == 5
+        rows += [_fts(f"f{i}", 0.30 - i * 0.01) for i in range(6)]
+        assert _rank(rows, top_k=5) == ["big-s0", *[f"f{i}-root" for i in range(4)]]
 
     def test_zero_restores_the_uncapped_slate(self, monkeypatch):
         monkeypatch.setattr(config.search, "max_chunks_per_file", 0)
@@ -152,19 +157,21 @@ class TestPerFileCap:
             _fts("big", 0.44, "s1"), _fts("big", 0.43, "s2"), _fts("big", 0.42, "s3"),
             _fts("other-a", 0.41), _fts("other-b", 0.40),
         ]
-        assert _rank(rows) == ["big-s1", "big-s2", "other-a-root", "other-b-root", "big-s3"]
+        assert _rank(rows) == ["big-s1", "big-s2", "other-a-root", "other-b-root"]
 
-    def test_the_score_gap_still_drops_a_far_below_chunk(self, monkeypatch):
-        # dedup_score_gap discards rather than defers; the cap does not change
-        # that, so a chunk it dropped must not reappear through the backfill.
+    def test_the_score_gap_folds_a_far_below_chunk(self, monkeypatch):
+        # dedup_score_gap still keeps a far-below chunk out, even under a cap
+        # that would admit it; it is folded into the file's hit, not lost.
         # The gap compares post-fusion scores, which are rank-derived and
         # therefore nearly equal — the priority nudge is what opens a gap wide
         # enough for it to fire at all.
         monkeypatch.setattr(config.search, "dedup_score_gap", 0.05)
+        monkeypatch.setattr(config.search, "max_chunks_per_file", 0)
         rows = [_fts("big", 0.44, "s1"), _fts("big", 0.43, "s2")]
         rows[0]["metadata"] = {"priority": 5}
         rows[1]["metadata"] = {"priority": 1}
         assert _rank(rows, priority_weight=0.025) == ["big-s1"]
+        assert rows[0]["more_sections"] == 1
 
 
 # ── the same two bounds, through a real store ────────────────────────────────
@@ -267,14 +274,13 @@ class TestStoreCapsOneFile:
     def test_a_sectioned_file_does_not_crowd_out_another_record(self, sectioned):
         hits = store.search_hybrid(QUERY, None, top_k=5, record_access=False)
         paths = [h["file_path"] for h in hits]
-        assert paths[:2] == ["insights/weekly.md", "insights/other.md"]
+        assert paths == ["insights/weekly.md", "insights/other.md"]
 
-    def test_the_cap_never_shortens_the_slate(self, sectioned, monkeypatch):
-        capped = store.search_hybrid(QUERY, None, top_k=5, record_access=False)
-        monkeypatch.setattr(config.search, "max_chunks_per_file", 0)
-        uncapped = store.search_hybrid(QUERY, None, top_k=5, record_access=False)
-        assert len(capped) == len(uncapped)
-        assert {h["id"] for h in capped} == {h["id"] for h in uncapped}
+    def test_the_file_appears_once_and_says_what_it_folded(self, sectioned):
+        hits = store.search_hybrid(QUERY, None, top_k=5, record_access=False)
+        weekly = hits[0]
+        assert weekly["more_sections"] == 2
+        assert len(weekly["more_section_headings"]) == 2
 
     def test_config_restores_the_uncapped_order(self, sectioned, monkeypatch):
         monkeypatch.setattr(config.search, "max_chunks_per_file", 0)

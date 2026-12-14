@@ -337,7 +337,11 @@ def test_session_start_injects_the_prime_digest_for_a_codex_payload(tmp_path):
     sub = repo / "pkg"
     sub.mkdir()
     proc, endpoints, bodies = _run_stubbed(
-        tmp_path, START, {**CODEX_SESSION_START, "cwd": str(sub)})
+        tmp_path, START, {**CODEX_SESSION_START, "cwd": str(sub)},
+        PALINODE_HOOK_CLIENT="codex",
+        # This test pins the request's shape; the live git-state block (which
+        # lowers max_chars by its own size) is covered in the hook's tests.
+        PALINODE_HOOK_GIT_STATE="0")
     assert proc.returncode == 0, proc.stderr
 
     out = json.loads(proc.stdout)
@@ -346,16 +350,19 @@ def test_session_start_injects_the_prime_digest_for_a_codex_payload(tmp_path):
     assert "context/prime" in endpoints
     assert not any(e.startswith("list") for e in endpoints)
     # A subdirectory cwd reaches the server as the checkout root, and Codex's
-    # own fields (model, permission_mode, transcript_path) go nowhere.
+    # own fields (model, permission_mode, transcript_path) go nowhere. The
+    # client name and the hook's character ceiling budget the server's text.
     assert bodies["context_prime"] == {
-        "cwd": str(repo), "session_id": CODEX_SESSION_START["session_id"]}
+        "cwd": str(repo), "session_id": CODEX_SESSION_START["session_id"],
+        "client": "codex", "max_chars": 4000}
 
 
 @needs_shell_tools
-@pytest.mark.parametrize("source", ["resume", "fork", "compact"])
+@pytest.mark.parametrize("source", ["fork", "compact"])
 def test_session_start_skips_sources_that_carry_prior_context(tmp_path, source):
     """Codex adds ``fork`` to Claude Code's sources; the default allowlist
-    (startup, clear) skips it like ``resume``."""
+    (startup, clear) skips it like ``resume`` (pinned in
+    test_session_start_hook.py)."""
     proc, endpoints, _ = _run_stubbed(
         tmp_path, START, {**CODEX_SESSION_START, "cwd": str(tmp_path), "source": source})
     assert proc.returncode == 0, proc.stderr
@@ -384,16 +391,6 @@ def test_user_prompt_submit_resolves_a_codex_prompt_with_the_sessions_scope(tmp_
     assert "project" not in resolve
     # Codex's own fields are not forwarded anywhere.
     assert not {"turn_id", "model", "permission_mode", "transcript_path"} & set(resolve)
-
-
-@needs_shell_tools
-def test_user_prompt_submit_sends_an_explicit_project(tmp_path):
-    proc, _, bodies = _run_stubbed(
-        tmp_path, PROMPT, {**CODEX_USER_PROMPT_SUBMIT, "cwd": str(tmp_path)},
-        PALINODE_HOOK_RECALL_TRIGGERS="0", PALINODE_PROJECT="project/alpha")
-    assert proc.returncode == 0, proc.stderr
-    assert bodies["resolve"]["project"] == "alpha"
-    assert bodies["controls_check"]["project"] == "alpha"
 
 
 # -- hooks update / doctor / controls status --------------------------------

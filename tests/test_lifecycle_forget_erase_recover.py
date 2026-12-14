@@ -48,7 +48,6 @@ import importlib
 import json
 import math
 import os
-import subprocess
 from typing import Any
 from unittest.mock import patch
 
@@ -56,6 +55,7 @@ import frontmatter
 import pytest
 
 from palinode.core.config import config
+from tests._git_template import init_repo
 
 EMBED_DIM = 1024
 
@@ -112,13 +112,7 @@ def store(tmp_path, monkeypatch):
     No test in this file writes outside it, and none of them are destructive
     beyond the frontmatter flips the lifecycle ops make.
     """
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    subprocess.run(
-        ["git", "-C", str(tmp_path), "config", "user.email", "t@t.test"], check=True
-    )
-    subprocess.run(
-        ["git", "-C", str(tmp_path), "config", "user.name", "test"], check=True
-    )
+    init_repo(tmp_path)
 
     monkeypatch.setattr(config, "memory_dir", str(tmp_path))
     monkeypatch.setattr(config, "db_path", str(tmp_path / ".palinode.db"))

@@ -118,6 +118,15 @@ RESOLVE_MODES: tuple[str, ...] = (
     "full",
 )
 
+#: The canonical list-order enum. ``default`` is the listing's classic order
+#: and what every surface does when the caller says nothing; ``recent`` is
+#: newest first by the stamp a date window compares (``last_updated``, else
+#: ``created_at``), undated records last, ties broken by path.
+LIST_SORTS: tuple[str, ...] = (
+    "default",
+    "recent",
+)
+
 #: The canonical intent enum on the bounded-resolution operation — what the
 #: caller is asking the store to answer. ``current_state`` is the only value
 #: and every surface defaults to it; the field exists so an as-of / known-at
@@ -491,6 +500,13 @@ LIST = OperationSpec(
         # Project isolation opt-out, as on search: a project-scoped list leaves
         # out records tagged to another project; true lists them, labelled.
         Param("include_other_projects", type="boolean", flag=True),
+        Param("sort", type="string", enum=LIST_SORTS, unset_values=("default", "")),
+        # The search date window's vocabulary and stamp; undated records are
+        # left out of a window and counted.
+        Param("since_days", type="integer", cast=int),
+        # A glob over the file name, so recall can ask for one kind of dated
+        # note (`session-end-*`) without the others.
+        Param("name", type="string", omit_if_empty=True),
     ),
 )
 
@@ -506,10 +522,23 @@ READ = OperationSpec(
 )
 
 _SAVE_SCHEMA_BUDGET_REASON = (
-    "The palinode_save MCP schema is at its size budget "
-    "(tests/test_mcp_schema_size_budget.py), and this flag would breach it. "
-    "Spending that headroom is a decision, not a schema edit, so MCP does not "
-    "advertise it yet; a legacy file is typed from the CLI, REST or the plugin."
+    "The palinode_save MCP schema is kept small: it loads in every session "
+    "that loads the tool, and it has a size budget "
+    "(tests/test_mcp_schema_size_budget.py). Adding a param to it is a "
+    "decision, not a schema edit, so MCP does not advertise this flag; a "
+    "legacy file is typed from the CLI, REST or the plugin."
+)
+
+#: Why save's citation params stay off the MCP schema. The MCP save handler
+#: still forwards them when a client sends them (an older cached schema), as it
+#: forwards every save param: leaving a param out of the schema saves its
+#: tokens, and dropping a value a caller sent would lose data silently.
+_SAVE_CITATIONS_REASON = (
+    "Their nested schema loaded in every session that loads palinode_save, "
+    "so MCP does not advertise them. They are set "
+    "from the CLI (--cite, --claim), REST or the plugin, and read back with "
+    "`palinode blame --claims`. An MCP call that still sends them is "
+    "forwarded, not dropped."
 )
 
 #: ``POST /save``. The inclusion rule is the one every write surface shares: a
@@ -551,7 +580,7 @@ SAVE = OperationSpec(
             Param("ref", type="string", required=True),
             Param("quote", type="string", required=True),
             Param("quote_hash", type="string"),
-        )),
+        ), surfaces=("cli", "api", "plugin"), surfaces_reason=_SAVE_CITATIONS_REASON),
         # Typed links: a conflict with no winner picked, and an evidence edge.
         Param("contradicts", type="array"),
         Param("backed_by", type="array"),
@@ -565,7 +594,7 @@ SAVE = OperationSpec(
             )),
             Param("claim_id", type="string"),
             Param("anchor_id", type="string"),
-        )),
+        ), surfaces=("cli", "api", "plugin"), surfaces_reason=_SAVE_CITATIONS_REASON),
     ),
     shorthands=(
         Shorthand(

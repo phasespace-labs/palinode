@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from palinode.core.config import AuditConfig
+from palinode.core.credentials import redact_credentials
 
 logger = logging.getLogger("palinode.audit")
 
@@ -25,10 +26,29 @@ _TRUNCATE_FIELDS = {"content", "query", "summary", "prompt", "description", "tex
 _TRUNCATE_MAX = 200
 
 
+def _without_credentials(value: Any) -> Any:
+    """``value`` with every credential value in its strings replaced by a marker.
+
+    A refused save is still an audited call, so the log would otherwise keep
+    the value the save path declined to write.
+    """
+    if isinstance(value, str):
+        return redact_credentials(value)[0]
+    if isinstance(value, dict):
+        return {k: _without_credentials(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_credentials(v) for v in value]
+    return value
+
+
 def _sanitize_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of arguments with long content fields truncated."""
+    """Return a copy of arguments with credential values redacted and long
+    content fields truncated."""
     sanitized: dict[str, Any] = {}
     for key, value in arguments.items():
+        # Redact before truncating: a cut could leave part of a value behind
+        # in a form no pattern recognises.
+        value = _without_credentials(value)
         if key in _TRUNCATE_FIELDS and isinstance(value, str) and len(value) > _TRUNCATE_MAX:
             sanitized[key] = value[:_TRUNCATE_MAX] + "..."
         else:

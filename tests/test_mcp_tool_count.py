@@ -43,8 +43,8 @@ def _registered_tool_names() -> list[str]:
     cannot observe is testing the wrong thing.
 
     ``PALINODE_MCP_SURFACE=full`` because the docs table documents the complete
-    inventory; ``core`` deliberately advertises a subset (it hides advanced
-    tools from discovery without changing dispatch), and the parity test pins
+    inventory; ``core`` deliberately serves a subset (it lists and runs only
+    the hot-path tools), and the parity test pins
     ``full`` for the same reason.
     """
     from palinode.mcp import list_tools as mcp_list_tools

@@ -35,3 +35,4 @@ from palinode.diagnostics.checks import project_tags  # noqa: F401
 from palinode.diagnostics.checks import session_fallback  # noqa: F401
 from palinode.diagnostics.checks import hooks_current  # noqa: F401
 from palinode.diagnostics.checks import triggers  # noqa: F401
+from palinode.diagnostics.checks import mcp_surface  # noqa: F401

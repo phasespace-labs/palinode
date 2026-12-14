@@ -354,14 +354,9 @@ def test_live_session_start_gets_its_projects_and_global_core_never_anothers(
     assert BETA_ID in beta and GLOBAL_ID in beta
     assert ALPHA_ID not in beta
 
-
-@needs_jq
-def test_live_session_start_in_neither_project_gets_only_the_global_one(
-    two_projects, live_api, tmp_path_factory,
-):
-    context = _session_context(_agy_event(_installed(tmp_path_factory, "gamma"), live_api, "SessionStart"))
-    assert GLOBAL_ID in context
-    assert ALPHA_ID not in context and BETA_ID not in context
+    neither = _session_context(_agy_event(_installed(tmp_path_factory, "gamma"), live_api, "SessionStart"))
+    assert GLOBAL_ID in neither
+    assert ALPHA_ID not in neither and BETA_ID not in neither
 
 
 @needs_jq

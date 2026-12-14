@@ -283,10 +283,21 @@ def _says_one_of(text: str, words: list[str]) -> bool:
     return any(word in text.lower() for word in words)
 
 
+#: One path per distinct refusal the matrix above reaches (the absolute and the
+#: drive cases are refused by different checks), for the surfaces that relay it.
+_BROKEN_REPRESENTATIVES = [
+    ("not .md", "team/role.txt", [".md"]),
+    ("parent segment", "a/../x.md", [".."]),
+    ("absolute", "/abs/x.md", ["absolute", "relative"]),
+    ("drive", "C:/x.md", ["drive"]),
+    ("reserved folder", "team/logs/x.md", ["reserved"]),
+]
+
+
 class TestRefusedPaths:
 
     @pytest.mark.parametrize("condition, written, words", _BROKEN_PATHS)
-    def test_api_refuses_with_a_4xx_that_names_the_condition(
+    def test_api_and_core_refuse_naming_the_condition_and_write_nothing(
         self, client, memory_dir, condition, written, words
     ):
         res = _api_save(client, path=written)
@@ -294,44 +305,35 @@ class TestRefusedPaths:
         assert 400 <= res.status_code < 500, (condition, written, res.status_code)
         assert "path" in res.text.lower()
         assert _says_one_of(res.text, words), (condition, res.text)
-
-    @pytest.mark.parametrize("condition, written, words", _BROKEN_PATHS)
-    def test_a_refused_save_writes_nothing_and_makes_no_folder(
-        self, client, memory_dir, condition, written, words
-    ):
-        _api_save(client, path=written)
-
         assert _files(memory_dir) == []
         assert _directories(memory_dir) == []
         assert not (memory_dir.parent / "x.md").exists()
 
-    @pytest.mark.parametrize("condition, written, words", _BROKEN_PATHS)
-    def test_core_raises_a_save_validation_error(self, memory_dir, condition, written, words):
         with pytest.raises(SaveValidationError) as raised:
             save_memory(content=_BODY, type="Insight", path=written)
 
         assert _says_one_of(str(raised.value), words), (condition, str(raised.value))
+        assert _files(memory_dir) == []
+        assert _directories(memory_dir) == []
 
-    @pytest.mark.parametrize("condition, written, words", _BROKEN_PATHS)
-    def test_mcp_returns_an_error_that_names_the_condition(
-        self, mcp_via_api, memory_dir, condition, written, words
-    ):
-        text = _mcp_save(path=written)
+    def test_mcp_returns_an_error_that_names_each_condition(self, mcp_via_api, memory_dir):
+        for condition, written, words in _BROKEN_REPRESENTATIVES:
+            text = _mcp_save(path=written)
 
-        assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), text
-        assert _says_one_of(text, words), (condition, text)
+            assert text.startswith(mcp.DISPATCH_ERROR_PREFIXES), (condition, text)
+            assert _says_one_of(text, words), (condition, text)
         assert _files(memory_dir) == []
 
-    @pytest.mark.parametrize("condition, written, words", _BROKEN_PATHS)
-    def test_cli_exits_non_zero_names_the_condition_and_writes_nothing(
-        self, cli_via_api, memory_dir, condition, written, words
+    def test_cli_exits_non_zero_names_each_condition_and_writes_nothing(
+        self, cli_via_api, memory_dir
     ):
-        result = _cli_save("--path", written)
+        for condition, written, words in _BROKEN_REPRESENTATIVES:
+            result = _cli_save("--path", written)
 
-        assert result.exit_code != 0, (condition, written, result.output)
-        assert "API returned 400" in result.output
-        # The API's reason reaches the terminal, not just the status code.
-        assert _says_one_of(result.output, words), (condition, result.output)
+            assert result.exit_code != 0, (condition, written, result.output)
+            assert "API returned 400" in result.output, (condition, result.output)
+            # The API's reason reaches the terminal, not just the status code.
+            assert _says_one_of(result.output, words), (condition, result.output)
         assert _files(memory_dir) == []
 
     def test_each_condition_gets_its_own_message(self, client, memory_dir):
@@ -707,6 +709,8 @@ class TestUnchanged:
 
         assert "path" not in res
         assert res["rel_path"] == "insights/probe.md"
+        assert res["id"] == "insights-probe"
+        assert _files(memory_dir) == ["insights/probe.md"]
 
     def test_a_null_path_is_no_path(self, client, memory_dir):
         res = _api_save(client, slug="probe", path=None)
@@ -726,6 +730,9 @@ class TestUnchanged:
 
         assert result["rel_path"] == "insights/probe.md"
         assert "path" not in result
+        assert _files(memory_dir) == ["insights/probe.md"]
+        assert result["id"] == "insights-probe"
+        assert _read(memory_dir, "insights/probe.md").metadata["id"] == "insights-probe"
 
     def test_a_slug_with_separators_is_sanitised_and_never_read_as_a_path(self, client, memory_dir):
         _api_save(client, slug="Mixed Case/../Slug")

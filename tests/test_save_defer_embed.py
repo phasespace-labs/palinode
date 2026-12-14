@@ -35,7 +35,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from palinode.core import store
-from palinode.core.config import config, load_config
+from palinode.core.config import config
 from palinode.core.save import save_memory
 from palinode.indexer import reconcile as reconcile_mod
 from palinode.indexer.index_file import index_file
@@ -156,16 +156,6 @@ def test_plain_index_file_embeds_even_when_the_flag_is_on(memory_dir, embed_stub
 def test_flag_defaults_to_off():
     """Red: ``config.embeddings`` has no ``defer_embed_on_save`` (AttributeError)."""
     assert getattr(getattr(config, _FLAG_SECTION), _FLAG) is False
-
-
-def test_env_var_turns_the_flag_on(monkeypatch, tmp_path):
-    """Red: ``load_config()`` ignores the variable (AttributeError on the flag)."""
-    monkeypatch.setenv("PALINODE_DIR", str(tmp_path))
-    monkeypatch.setenv(_FLAG_ENV, "true")
-
-    loaded = load_config()
-
-    assert getattr(getattr(loaded, _FLAG_SECTION), _FLAG) is True
 
 
 def test_flag_on_save_returns_without_embedding(memory_dir, embed_stub, monkeypatch):

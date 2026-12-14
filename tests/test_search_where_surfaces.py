@@ -1,15 +1,14 @@
-"""``where`` on every surface of ``search``: parity registry, CLI and MCP.
+"""``where`` on the CLI and MCP surfaces of ``search``.
 
-The REST behaviour is in ``test_search_where.py``. This file pins the other
-surfaces to it:
+The REST behaviour is in ``test_search_where.py``. That each surface advertises
+``where`` (an array of strings) and forwards it only when given is generated
+from the search spec in ``test_operation_spec.py`` (ADR-022). This file pins
+what the spec cannot:
 
-* ``palinode.core.parity`` lists ``where`` (array) on ``search``;
-* the CLI takes a repeatable ``--where`` on ``search``; a malformed entry is a
-  click usage error (exit code 2) raised before any request is made;
-* ``palinode_search`` takes ``where`` (array of strings); a malformed entry is an
-  ``Error:`` reply with no request.
-
-On the wire: ``POST /search`` carries ``where`` as a JSON list.
+* the CLI takes a repeatable ``--where``, sent as one JSON list; a malformed
+  entry is a click usage error (exit code 2) raised before any request is made;
+* on ``palinode_search`` a malformed entry is an ``Error:`` reply with no request;
+* the CLI against the real app finds only the matching record.
 
 No test reaches the network: requests are captured by ``httpx.MockTransport``, or
 served in-process by the real app.
@@ -29,7 +28,7 @@ from palinode import mcp
 from palinode.api import server
 from palinode.cli import main
 from palinode.cli._api import api_client
-from palinode.core import embedder, parity, store
+from palinode.core import embedder, store
 from palinode.core.config import config
 from palinode.indexer import reconcile
 
@@ -81,42 +80,7 @@ def _invoke(*args: str):
     return CliRunner().invoke(main, list(args))
 
 
-# ── parity registry ─────────────────────────────────────────────────────────
-
-def _param(operation: str, name: str):
-    return {p.name: p for p in parity.by_name(operation).canonical_params}.get(name)
-
-
-def test_search_registers_where_as_an_array_of_strings():
-    param = _param("search", "where")
-
-    assert param is not None
-    assert param.type == "array"
-    assert not param.required
-
-
-# ── MCP tool schemas ────────────────────────────────────────────────────────
-
-def _schema(tool_name: str) -> dict:
-    tools = {tool.name: tool.input_schema for tool in mcp._all_tools()}
-    return tools[tool_name]["properties"]
-
-
-def test_mcp_search_declares_where_as_an_array_of_strings():
-    prop = _schema("palinode_search")["where"]
-
-    assert prop["type"] == "array"
-    assert prop["items"]["type"] == "string"
-
-
 # ── CLI: what goes on the wire ──────────────────────────────────────────────
-
-def test_cli_search_without_where_sends_no_where_field(cli_recorder):
-    result = _invoke("search", "release checklist", "--no-context", "--format", "json")
-
-    assert result.exit_code == 0, result.output
-    assert "where" not in cli_recorder.body()
-
 
 def test_cli_search_sends_where_as_a_json_list(cli_recorder):
     result = _invoke(
@@ -198,22 +162,7 @@ def test_cli_search_finds_the_open_actionitem_end_to_end(real_app):
     assert [row["rel_path"] for row in json.loads(result.output)] == ["inbox/open-item.md"]
 
 
-# ── MCP: what goes on the wire ──────────────────────────────────────────────
-
-def test_mcp_search_without_where_sends_no_where_field(mcp_recorder):
-    _call_tool("palinode_search", {"query": "release checklist"})
-
-    assert "where" not in mcp_recorder.body()
-
-
-def test_mcp_search_sends_where_as_a_json_list(mcp_recorder):
-    _call_tool("palinode_search", {
-        "query": "release checklist", "where": ["status=open", "entities=project/my-app"],
-    })
-
-    assert mcp_recorder.requests[-1].url.path == "/search"
-    assert mcp_recorder.body()["where"] == ["status=open", "entities=project/my-app"]
-
+# ── MCP: a malformed entry ──────────────────────────────────────────────────
 
 @pytest.mark.parametrize("entry", ["no-equals", "=value", "bad key=x", "1abc=x", "status="])
 def test_mcp_malformed_where_is_an_error_reply_before_any_request(mcp_recorder, entry):

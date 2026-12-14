@@ -217,11 +217,11 @@ comes back empty.
   only arm; hybrid searches use `fts_threshold` (default `0.4`), which is
   stricter because the vector arm is there to re-admit a candidate. Set it to
   `0.0` to fill `limit` unconditionally, as releases before 0.22 did.
-- `max_chunks_per_file` (default `1`) — how many chunks of one file may take
-  slots ahead of other files' competitive chunks. Overflow is deferred, not
-  discarded: it still fills a slate that would otherwise be short, so a capped
-  chunk can appear behind results it outscores. Set it to `0` for the old
-  unlimited behaviour.
+- `max_chunks_per_file` (default `1`) — how many sections of one file a result
+  list may carry. The file's other matching sections are folded into its best
+  hit, which reports them under `more_sections` and `more_section_headings`, so
+  the default delivers one hit per file and `limit` counts files. Set it to `0`
+  for the old unlimited behaviour.
 
 Both were measured on the relevance rig against real SQLite and FTS5; see
 `bench/relevance`. The delivery receipt and the retrieval log describe what was

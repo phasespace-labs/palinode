@@ -24,7 +24,6 @@ import hashlib
 import json
 import math
 import re
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -57,6 +56,7 @@ from palinode.core.receipt import (
     SELECTED,
 )
 from palinode.indexer import reconcile
+from tests._git_template import init_repo
 
 _DIM = 1024
 
@@ -80,9 +80,7 @@ def mem(tmp_path, monkeypatch):
     retirement path (``consolidation.archive.archive_memory``), which commits
     the file and its history sibling as one mutation.
     """
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "t@t.test"], check=True)
-    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "test"], check=True)
+    init_repo(tmp_path)
 
     monkeypatch.setattr(config, "memory_dir", str(tmp_path))
     monkeypatch.setattr(config, "db_path", str(tmp_path / ".palinode.db"))

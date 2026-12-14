@@ -319,8 +319,10 @@ async def test_mcp_list_core_only_shows_the_retired_record_tagged(superseded_pai
         await mcp._close_http()
 
     text = "\n".join(block.text for block in result)
-    assert f"{a} — " in text and "[retired: superseded_by:" in text
-    assert f"{b} — " in text and text.count("[core]") == 2  # b and the neighbour
+    rows = {line.split(" ")[0]: line for line in text.splitlines()}
+    # Each row is `file (last_updated date) — summary [tag]`.
+    assert a in rows and "[retired: superseded_by:" in rows[a]
+    assert b in rows and text.count("[core]") == 2  # b and the neighbour
 
 
 # ── every injection consumer of core_only=true ───────────────────────────────
