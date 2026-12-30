@@ -8,7 +8,7 @@ It is not product evidence; do not substitute unit tests, synthetic agents,
 maintainer use, or mechanical client evidence for a human result.
 
 There is no observer. The evidence class this produces is stated plainly in
-[Evidence class](#evidence-class-read-before-quoting-a-result); read it before
+[Evidence class](#evidence-class--read-before-quoting-a-result); read it before
 quoting any number from this study.
 
 This document is for maintainers and reviewers. Participants do not read it,

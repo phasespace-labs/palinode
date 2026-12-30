@@ -350,7 +350,7 @@ The scripts' `PALINODE_*` knobs work the same way, and the hooks see the environ
 It always answers `{"continue": true}`, so it never blocks a prompt.
 
 What reaches the model, verified against `cursor-agent` (see
-[HARNESSES.md](../docs/HARNESSES.md#cursor-hooks)):
+[HARNESSES.md](../../docs/HARNESSES.md#cursor-hooks)):
 - `sessionStart` works in every mode.
 - `beforeSubmitPrompt` works in the interactive CLI and does not fire in
   `cursor-agent -p`.
