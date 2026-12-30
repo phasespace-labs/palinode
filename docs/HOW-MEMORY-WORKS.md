@@ -43,7 +43,7 @@ graph TD
     FILES --> WATCHER[File Watcher]
     WATCHER --> INDEX[SQLite-vec + FTS5]
     INDEX --> SEARCH
-```text
+```
 
 ---
 
@@ -511,7 +511,7 @@ A trigger acts under whatever authority existed when it was written, so it can c
 [decisions] My App will use 5 modules instead of 3. Alice's design direction...
 [insights] For model fine-tuning, 90 curated samples outperform 1,623 raw...
 </palinode-memory>
-```text
+```
 
 ### Sensitive Content Scrubbing
 
@@ -539,7 +539,7 @@ user: what's the status on Palinode?
 
 assistant: Search improvements are live. Consolidation cron enabled, entity linking live,
 temporal search working. 2,165 chunks indexed across 219 files...
-```text
+```
 
 Daily notes are **raw session logs** — unprocessed, append-only. They accumulate throughout the week and are distilled by the consolidation cron.
 
@@ -559,7 +559,7 @@ Append `-es` to any message to save it directly to Palinode:
 
 ```text
 Alice wants async check-ins instead of meetings -es
-```text
+```
 
 **Smart routing by content type:**
 
@@ -609,7 +609,7 @@ graph LR
     LLM --> DECISIONS[Detect superseded decisions]
     LLM --> INSIGHTS[Extract cross-project insights]
     D --> ARCHIVE[Move to archive/YYYY/]
-```text
+```
 
 ### Step by Step
 
@@ -644,14 +644,14 @@ assistant: Updating My App with testing progress.
 ## Session 2026-03-29T16:12:25Z  
 user: run the consolidation
 assistant: Processed 18 notes, My App summary updated via 2 UPDATE, 1 ARCHIVE ops...
-```text
+```
 
 **After consolidation (projects/my-app-status.md):**
 
 ```text
 ## Active Milestones
 - <!-- fact:test-pass-complete --> [2026-03-29] Latest test pass completed successfully.
-```text
+```
 
 **Archived directly to (projects/my-app-history.md):**
 
@@ -659,7 +659,7 @@ assistant: Processed 18 notes, My App summary updated via 2 UPDATE, 1 ARCHIVE op
 ## Archived Facts
 - <!-- fact:test-pass-in-progress --> [2026-03-25] Working through the current test pass.
   *(Archived 2026-03-29: Superseded by m5-completed)*
-```text
+```
 
 ---
 
@@ -951,7 +951,7 @@ Apr 06  — Weekly consolidation: OLMo distilled 7 days of session notes,
           updated my-app.md with new status bullets (commit abc1234)
 
 Apr 13  — Manual edit: Alice corrected a fact via palinode_save (commit def5678)
-```text
+```
 
 **`palinode_blame`** shows both the git date AND the true origin date:
 
@@ -964,7 +964,7 @@ Note: Git shows 2026-03-29 (migration date). True origin is 2026-02-11 (from mem
 ^dcdbf5f (2026-03-29) - [2026-02-15] Authentication and notifications are complete
 abc1234  (2026-04-06) - Routing spec is ready
 def5678  (2026-04-13) - Real-time sync is live
-```text
+```
 
 For backfilled memories, git blame shows when the file was migrated. The frontmatter `created_at` field preserves the true origin date from the source system (Mem0, QC MCP, etc.). Palinode surfaces both so you always know:
 

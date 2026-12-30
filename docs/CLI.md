@@ -1195,7 +1195,7 @@ core memories without `expires_at`, relative dates that will rot, and more. A
 dated by, and either the absolute date the phrase resolves to or `unresolvable`
 with the reason. Falls back to a local scan if the
 API is down. `--deep-contradictions` adds an LLM-confirmed semantic pass over
-Decision memories. Check catalog in [DOCTOR.md — lint](DOCTOR.md#palinode-lint).
+Decision memories. Check catalog in [DOCTOR.md — lint](DOCTOR.md#palinode-lint--memory-health-linter).
 
 `--propose` translates supported lint findings into consolidation operations, each
 carrying its rationale and the finding it came from. It is a dry run — nothing
